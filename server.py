@@ -207,6 +207,7 @@ class FullSettingsUpdate(BaseModel):
 class ClientCreate(BaseModel):
     name: str
     position: Optional[str] = ""
+    priority_category: Optional[str] = "standard"
     company: Optional[str] = ""
     phone: Optional[str] = ""
     email: Optional[str] = ""

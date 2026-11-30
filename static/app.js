@@ -3122,20 +3122,18 @@ function normalizeClientPriorityCategory(val) {
 
 function getClientPriorityCategoryForDealOrClient(obj) {
   if (!obj) return 'standard';
-  if (obj.client_priority_category) {
-    const direct = normalizeClientPriorityCategory(obj.client_priority_category);
-    if (direct !== 'standard') return direct;
-  }
-  if (obj.priority_category) {
-    const direct = normalizeClientPriorityCategory(obj.priority_category);
-    if (direct !== 'standard') return direct;
-  }
   const cid = obj.client_id !== undefined ? obj.client_id : obj.id;
   if (cid && Array.isArray(state.clients)) {
     const found = state.clients.find(c => Number(c.id) === Number(cid));
     if (found && found.priority_category) {
       return normalizeClientPriorityCategory(found.priority_category);
     }
+  }
+  if (obj.client_priority_category) {
+    return normalizeClientPriorityCategory(obj.client_priority_category);
+  }
+  if (obj.priority_category) {
+    return normalizeClientPriorityCategory(obj.priority_category);
   }
   return 'standard';
 }
@@ -6640,7 +6638,7 @@ async function saveClient(e) {
 
     const savedId = clientId ? parseInt(clientId) : data.id;
     const prevClient = state.clients.find(c => Number(c.id) === Number(savedId)) || {};
-    crmStore.saveItem('clients', {
+    const updatedClientObj = {
       ...prevClient,
       ...payload,
       id: savedId,
@@ -6648,13 +6646,37 @@ async function saveClient(e) {
       equipment_list: prevClient.equipment_list || [],
       deals_count: prevClient.deals_count || 0,
       total_revenue: prevClient.total_revenue || 0
-    });
+    };
+    crmStore.saveItem('clients', updatedClientObj);
+    if (Array.isArray(state.clients)) {
+      const idx = state.clients.findIndex(c => Number(c.id) === Number(savedId));
+      if (idx >= 0) state.clients[idx] = updatedClientObj;
+      else state.clients.unshift(updatedClientObj);
+    }
+    if (Array.isArray(state.deals)) {
+      state.deals.forEach(d => {
+        if (Number(d.client_id) === Number(savedId)) {
+          d.client_name = payload.name;
+          d.client_company = payload.company;
+          d.client_phone = payload.phone;
+          d.client_priority_category = payload.priority_category;
+        }
+      });
+    }
 
     showToast(clientId ? 'Клиент обновлен' : 'Клиент добавлен');
     closeModal('modal-client');
     await loadClients();
     await loadClientsListOptions();
     await loadDeals();
+    const dealModalEl = document.getElementById('modal-deal');
+    if (dealModalEl && !dealModalEl.classList.contains('hidden')) {
+      const currentDealClientVal = document.getElementById('deal-client')?.value;
+      if (currentDealClientVal && Number(currentDealClientVal) === Number(savedId)) {
+        const curEqVal = document.getElementById('deal-equipment')?.value;
+        await handleDealClientChange(savedId, curEqVal);
+      }
+    }
     loadDashboard();
   } catch (err) {
     showToast(err.message, 'error');
