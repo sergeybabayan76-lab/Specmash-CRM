@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.5.7">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.5.8">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.5.7</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.5.8</span>
         </p>
       </div>
 
@@ -2187,6 +2187,14 @@
               <div id="deal-unreliable-client-warning-text" class="font-medium text-rose-900 mt-0.5">Данному клиенту назначена категория «Ненадежный». Проверьте условия оплаты и задолженности перед оформлением сделки.</div>
             </div>
           </div>
+          <!-- Priority Client Operator Notification Banner -->
+          <div id="deal-priority-client-warning" class="hidden p-3 bg-amber-100/90 border-2 border-amber-500 rounded-xl text-xs text-amber-950 flex items-start gap-2.5 shadow-sm">
+            <span class="text-base leading-none shrink-0 mt-0.5">⭐</span>
+            <div>
+              <div class="font-extrabold text-amber-900 uppercase tracking-wide">⭐ Внимание оператору: Приоритетный клиент!</div>
+              <div id="deal-priority-client-warning-text" class="font-medium text-amber-900 mt-0.5">Данному клиенту назначена категория «Приоритет». Обеспечьте первоочередное и приоритетное обслуживание по данной сделке.</div>
+            </div>
+          </div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -3294,9 +3302,9 @@
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.5.7"></script>
+  <script src="/static/app/core/router.js?v=1.2.5.8"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
   <script src="/static/app/pages/index.js?v=1.0.0"></script>
-  <script src="/static/app.js?v=1.2.5.7"></script>
+  <script src="/static/app.js?v=1.2.5.8"></script>
 </body>
 </html>

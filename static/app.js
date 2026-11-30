@@ -2054,13 +2054,14 @@ function renderTopClients(topClients) {
   const canViewRev = hasUserPerm('can_view_revenue');
   container.innerHTML = topClients.map((c, idx) => {
     const isUnrel = isClientUnreliable(c);
+    const isPrio = isClientPriority(c);
     return `
-    <div class="flex items-center justify-between p-2.5 rounded-lg hover:bg-slate-50 transition-colors border border-slate-100">
+    <div class="flex items-center justify-between p-2.5 rounded-lg hover:bg-slate-50 transition-colors border ${isPrio ? 'border-amber-200 bg-amber-50/30' : 'border-slate-100'}">
       <div class="flex items-center gap-3 min-w-0">
-        <span class="w-6 h-6 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center text-xs font-bold font-mono shrink-0">${idx + 1}</span>
+        <span class="w-6 h-6 rounded-full ${isPrio ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'} flex items-center justify-center text-xs font-bold font-mono shrink-0">${idx + 1}</span>
         <div class="min-w-0">
-          <div class="text-xs font-bold ${isUnrel ? 'text-rose-600' : 'text-slate-800'} truncate flex items-center gap-1.5">${escapeHtml(c.name)} ${getClientPriorityBadgeHtml(c)}</div>
-          <div class="text-[11px] ${isUnrel ? 'text-rose-500 font-semibold' : 'text-slate-400'} truncate">${escapeHtml(c.company || 'Частный заказчик')} • ${c.completed_deals} нарядов</div>
+          <div class="text-xs font-bold ${isUnrel ? 'text-rose-600' : (isPrio ? 'text-amber-800' : 'text-slate-800')} truncate flex items-center gap-1.5">${isPrio ? '⭐ ' : ''}${escapeHtml(c.name)} ${getClientPriorityBadgeHtml(c)}</div>
+          <div class="text-[11px] ${isUnrel ? 'text-rose-500 font-semibold' : (isPrio ? 'text-amber-700 font-medium' : 'text-slate-400')} truncate">${escapeHtml(c.company || 'Частный заказчик')} • ${c.completed_deals} нарядов</div>
         </div>
       </div>
       ${canViewRev
@@ -2083,13 +2084,14 @@ function renderSalesTopClients(salesTopClients) {
   container.innerHTML = salesTopClients.map((c, idx) => {
     const dealsLabel = (c.completed_deals || 0) > 0 ? `${c.completed_deals} сделок` : `${c.deals_count || 0} сделок`;
     const isUnrel = isClientUnreliable(c);
+    const isPrio = isClientPriority(c);
     return `
-      <div class="flex items-center justify-between p-2.5 rounded-lg hover:bg-slate-50 transition-colors border border-slate-100 gap-2">
+      <div class="flex items-center justify-between p-2.5 rounded-lg hover:bg-slate-50 transition-colors border ${isPrio ? 'border-amber-200 bg-amber-50/30' : 'border-slate-100'} gap-2">
         <div class="flex items-center gap-3 min-w-0">
-          <span class="w-6 h-6 rounded-full bg-indigo-50 text-indigo-700 flex items-center justify-center text-xs font-bold font-mono shrink-0">${idx + 1}</span>
+          <span class="w-6 h-6 rounded-full ${isPrio ? 'bg-amber-100 text-amber-800' : 'bg-indigo-50 text-indigo-700'} flex items-center justify-center text-xs font-bold font-mono shrink-0">${idx + 1}</span>
           <div class="min-w-0">
-            <div class="text-xs font-bold ${isUnrel ? 'text-rose-600' : 'text-slate-800'} truncate flex items-center gap-1.5">${escapeHtml(c.name)} ${getClientPriorityBadgeHtml(c)}</div>
-            <div class="text-[11px] ${isUnrel ? 'text-rose-500 font-semibold' : 'text-slate-400'} truncate">${escapeHtml(c.company || 'Частный заказчик')} • ${dealsLabel}</div>
+            <div class="text-xs font-bold ${isUnrel ? 'text-rose-600' : (isPrio ? 'text-amber-800' : 'text-slate-800')} truncate flex items-center gap-1.5">${isPrio ? '⭐ ' : ''}${escapeHtml(c.name)} ${getClientPriorityBadgeHtml(c)}</div>
+            <div class="text-[11px] ${isUnrel ? 'text-rose-500 font-semibold' : (isPrio ? 'text-amber-700 font-medium' : 'text-slate-400')} truncate">${escapeHtml(c.company || 'Частный заказчик')} • ${dealsLabel}</div>
           </div>
         </div>
         ${canViewRev
@@ -2205,6 +2207,7 @@ function renderRecentDeals(deals, targetRows = 6) {
     const isParts = d.deal_type === 'parts_sale';
     const isSales = d.deal_type === 'sales';
     const isUnrel = isClientUnreliable(d);
+    const isPrio = isClientPriority(d);
     const stageList = isParts ? PARTS_KANBAN_STAGES : (isSales ? SALES_KANBAN_STAGES : SERVICE_KANBAN_STAGES);
     const stageObj = stageList.find(s => s.id === d.stage) || { label: d.stage };
     const deptBadge = isParts
@@ -2221,7 +2224,7 @@ function renderRecentDeals(deals, targetRows = 6) {
             ${deptBadge}
           </div>
           <div class="text-[11px] text-slate-500 mt-0.5 truncate">
-            <span class="${isUnrel ? 'text-rose-600 font-bold' : ''}">${escapeHtml(d.client_name || 'Без клиента')}${isUnrel ? ' (Ненадежный)' : ''}</span> • ${escapeHtml(d.equipment_name || 'Техника не выбрана')}
+            <span class="${isUnrel ? 'text-rose-600 font-bold' : (isPrio ? 'text-amber-700 font-bold' : '')}">${isPrio ? '⭐ ' : ''}${escapeHtml(d.client_name || 'Без клиента')}${isUnrel ? ' (Ненадежный)' : (isPrio ? ' (Приоритет)' : '')}</span> • ${escapeHtml(d.equipment_name || 'Техника не выбрана')}
           </div>
         </div>
         <div class="text-right shrink-0">
@@ -2722,6 +2725,7 @@ function renderDealsList() {
     const isInvoicedOverdue = isDealInvoicedOverdue(deal);
     const isOverdue = isDealReadyOverdue(deal);
     const isUnreliableClient = isClientUnreliable(deal);
+    const isPriorityClient = isClientPriority(deal);
     const clientPriorityBadge = getClientPriorityBadgeHtml(deal);
     const dealCurr = normalizeDealCurrency(deal.currency);
 
@@ -2778,20 +2782,20 @@ function renderDealsList() {
           </div>
         </td>
 
-        <!-- Requirement #2 & #3: Client and Company name (red if unreliable, clickable to view Client Card) -->
+        <!-- Requirement #2 & #3: Client and Company name (red if unreliable, star/amber if priority, clickable to view Client Card) -->
         <td class="p-3.5 text-xs">
           ${deal.client_company ? (deal.client_id ? `
-          <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="font-bold ${isUnreliableClient ? 'text-rose-600 hover:text-rose-700' : 'text-slate-900 hover:text-blue-600'} hover:underline flex items-center gap-1.5 text-left transition-colors cursor-pointer" title="Открыть карточку клиента для просмотра">
-            <i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : 'text-blue-600'} flex-shrink-0"></i><span>${deal.client_company}</span>
-          </button>` : `<div class="font-bold ${isUnreliableClient ? 'text-rose-600' : 'text-slate-900'} flex items-center gap-1.5"><i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : 'text-blue-600'} flex-shrink-0"></i><span>${deal.client_company}</span></div>`) : ''}
+          <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="font-bold ${isUnreliableClient ? 'text-rose-600 hover:text-rose-700' : (isPriorityClient ? 'text-amber-700 hover:text-amber-800' : 'text-slate-900 hover:text-blue-600')} hover:underline flex items-center gap-1.5 text-left transition-colors cursor-pointer" title="Открыть карточку клиента для просмотра">
+            <i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : (isPriorityClient ? 'text-amber-600' : 'text-blue-600')} flex-shrink-0"></i><span>${isPriorityClient ? '⭐ ' : ''}${deal.client_company}</span>
+          </button>` : `<div class="font-bold ${isUnreliableClient ? 'text-rose-600' : (isPriorityClient ? 'text-amber-700' : 'text-slate-900')} flex items-center gap-1.5"><i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : (isPriorityClient ? 'text-amber-600' : 'text-blue-600')} flex-shrink-0"></i><span>${isPriorityClient ? '⭐ ' : ''}${deal.client_company}</span></div>`) : ''}
           ${deal.client_id ? `
-          <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="${isUnreliableClient ? 'font-bold text-rose-600 hover:text-rose-700' : (deal.client_company ? 'text-slate-600 font-medium hover:text-blue-600' : 'font-bold text-slate-800 hover:text-blue-600')} hover:underline flex items-center gap-1 text-left transition-colors cursor-pointer flex-wrap" title="Открыть карточку клиента для просмотра">
-            ${deal.client_company ? `<i data-lucide="user" class="w-3 h-3 ${isUnreliableClient ? 'text-rose-500' : 'text-slate-400'} flex-shrink-0"></i>` : ''}
-            <span>${deal.client_name || 'Не указан'}</span>
+          <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="${isUnreliableClient ? 'font-bold text-rose-600 hover:text-rose-700' : (isPriorityClient ? 'font-bold text-amber-800 hover:text-amber-900' : (deal.client_company ? 'text-slate-600 font-medium hover:text-blue-600' : 'font-bold text-slate-800 hover:text-blue-600'))} hover:underline flex items-center gap-1 text-left transition-colors cursor-pointer flex-wrap" title="Открыть карточку клиента для просмотра">
+            ${deal.client_company ? `<i data-lucide="user" class="w-3 h-3 ${isUnreliableClient ? 'text-rose-500' : (isPriorityClient ? 'text-amber-600' : 'text-slate-400')} flex-shrink-0"></i>` : ''}
+            <span>${isPriorityClient && !deal.client_company ? '⭐ ' : ''}${deal.client_name || 'Не указан'}</span>
           </button>` : `
-          <div class="${isUnreliableClient ? 'font-bold text-rose-600' : (deal.client_company ? 'text-slate-600 font-medium' : 'font-bold text-slate-800')} flex items-center gap-1 flex-wrap">
-            ${deal.client_company ? `<i data-lucide="user" class="w-3 h-3 ${isUnreliableClient ? 'text-rose-500' : 'text-slate-400'} flex-shrink-0"></i>` : ''}
-            <span>${deal.client_name || 'Не указан'}</span>
+          <div class="${isUnreliableClient ? 'font-bold text-rose-600' : (isPriorityClient ? 'font-bold text-amber-800' : (deal.client_company ? 'text-slate-600 font-medium' : 'font-bold text-slate-800'))} flex items-center gap-1 flex-wrap">
+            ${deal.client_company ? `<i data-lucide="user" class="w-3 h-3 ${isUnreliableClient ? 'text-rose-500' : (isPriorityClient ? 'text-amber-600' : 'text-slate-400')} flex-shrink-0"></i>` : ''}
+            <span>${isPriorityClient && !deal.client_company ? '⭐ ' : ''}${deal.client_name || 'Не указан'}</span>
           </div>`}
           ${clientPriorityBadge ? `<div class="mt-0.5">${clientPriorityBadge}</div>` : ''}
           <div class="text-slate-400 text-[11px] font-mono">${deal.client_phone || '—'}</div>
@@ -3140,6 +3144,10 @@ function isClientUnreliable(obj) {
   return getClientPriorityCategoryForDealOrClient(obj) === 'unreliable';
 }
 
+function isClientPriority(obj) {
+  return getClientPriorityCategoryForDealOrClient(obj) === 'priority';
+}
+
 function getClientPriorityBadgeHtml(obj, showStandard = false) {
   const cat = getClientPriorityCategoryForDealOrClient(obj);
   if (cat === 'unreliable') {
@@ -3180,6 +3188,7 @@ function renderKanbanCard(deal) {
   const isInvoicedOverdue = isDealInvoicedOverdue(deal);
   const isOverdue = isDealReadyOverdue(deal);
   const isUnreliableClient = isClientUnreliable(deal);
+  const isPriorityClient = isClientPriority(deal);
   const clientPriorityBadge = getClientPriorityBadgeHtml(deal);
   const dealCurr = normalizeDealCurrency(deal.currency);
 
@@ -3237,26 +3246,26 @@ function renderKanbanCard(deal) {
         </div>
       </div>
 
-      <!-- Requirement #2 & #3: Client and Company name (red if unreliable, clickable to view Client & Equipment cards) -->
+      <!-- Requirement #2 & #3: Client and Company name (red if unreliable, star/amber if priority, clickable to view Client & Equipment cards) -->
       <div class="space-y-1 text-[11px] text-slate-500 border-t border-slate-100 pt-2">
         ${deal.client_company ? (deal.client_id ? `
-        <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="w-full flex items-center gap-1.5 font-bold ${isUnreliableClient ? 'text-rose-600 hover:text-rose-700' : 'text-slate-900 hover:text-blue-600'} hover:underline truncate text-left transition-colors" title="Открыть карточку клиента: ${escapeHtml(deal.client_company)}">
-          <i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : 'text-blue-600'} flex-shrink-0"></i>
-          <span class="truncate">${deal.client_company}</span>
+        <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="w-full flex items-center gap-1.5 font-bold ${isUnreliableClient ? 'text-rose-600 hover:text-rose-700' : (isPriorityClient ? 'text-amber-700 hover:text-amber-800' : 'text-slate-900 hover:text-blue-600')} hover:underline truncate text-left transition-colors" title="Открыть карточку клиента: ${escapeHtml(deal.client_company)}">
+          <i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : (isPriorityClient ? 'text-amber-600' : 'text-blue-600')} flex-shrink-0"></i>
+          <span class="truncate">${isPriorityClient ? '⭐ ' : ''}${deal.client_company}</span>
         </button>` : `
-        <div class="flex items-center gap-1.5 font-bold ${isUnreliableClient ? 'text-rose-600' : 'text-slate-900'} truncate" title="${deal.client_company}">
-          <i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : 'text-blue-600'} flex-shrink-0"></i>
-          <span class="truncate">${deal.client_company}</span>
+        <div class="flex items-center gap-1.5 font-bold ${isUnreliableClient ? 'text-rose-600' : (isPriorityClient ? 'text-amber-700' : 'text-slate-900')} truncate" title="${deal.client_company}">
+          <i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : (isPriorityClient ? 'text-amber-600' : 'text-blue-600')} flex-shrink-0"></i>
+          <span class="truncate">${isPriorityClient ? '⭐ ' : ''}${deal.client_company}</span>
         </div>`) : ''}
         ${deal.client_id ? `
-        <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="w-full flex items-center gap-1.5 ${isUnreliableClient ? 'font-bold text-rose-600 hover:text-rose-700' : 'font-medium text-slate-700 hover:text-blue-600'} hover:underline truncate text-left transition-colors" title="Открыть карточку клиента для просмотра">
-          <i data-lucide="user" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-500' : 'text-slate-400'} flex-shrink-0"></i>
-          <span class="truncate">${deal.client_name || 'Клиент не указан'}</span>
+        <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="w-full flex items-center gap-1.5 ${isUnreliableClient ? 'font-bold text-rose-600 hover:text-rose-700' : (isPriorityClient ? 'font-bold text-amber-800 hover:text-amber-900' : 'font-medium text-slate-700 hover:text-blue-600')} hover:underline truncate text-left transition-colors" title="Открыть карточку клиента для просмотра">
+          <i data-lucide="user" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-500' : (isPriorityClient ? 'text-amber-600' : 'text-slate-400')} flex-shrink-0"></i>
+          <span class="truncate">${isPriorityClient && !deal.client_company ? '⭐ ' : ''}${deal.client_name || 'Клиент не указан'}</span>
           ${clientPriorityBadge}
         </button>` : `
-        <div class="flex items-center gap-1.5 ${isUnreliableClient ? 'font-bold text-rose-600' : 'font-medium text-slate-700'} truncate">
-          <i data-lucide="user" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-500' : 'text-slate-400'} flex-shrink-0"></i>
-          <span class="truncate">${deal.client_name || 'Клиент не указан'}</span>
+        <div class="flex items-center gap-1.5 ${isUnreliableClient ? 'font-bold text-rose-600' : (isPriorityClient ? 'font-bold text-amber-800' : 'font-medium text-slate-700')} truncate">
+          <i data-lucide="user" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-500' : (isPriorityClient ? 'text-amber-600' : 'text-slate-400')} flex-shrink-0"></i>
+          <span class="truncate">${isPriorityClient && !deal.client_company ? '⭐ ' : ''}${deal.client_name || 'Клиент не указан'}</span>
           ${clientPriorityBadge}
         </div>`}
         ${deal.deal_type === 'parts_sale' ? `
@@ -3413,17 +3422,18 @@ function renderClientsTable() {
       : '';
 
     const isUnrel = isClientUnreliable(c);
+    const isPrio = isClientPriority(c);
     const prioBadge = getClientPriorityBadgeHtml(c, true);
     return `
-    <tr class="hover:bg-slate-50/80 transition-colors ${isUnrel ? 'bg-rose-50/30' : ''}">
+    <tr class="hover:bg-slate-50/80 transition-colors ${isUnrel ? 'bg-rose-50/30' : (isPrio ? 'bg-amber-50/30' : '')}">
       <td class="p-3.5">
         <div class="flex items-center gap-2 flex-wrap">
-          <button onclick="viewClientDetails(${c.id})" class="font-bold ${isUnrel ? 'text-rose-600 hover:text-rose-700' : 'text-slate-800 hover:text-blue-600'} text-left block text-sm">
-            ${c.name}${c.position ? `<span class="text-xs font-medium text-blue-700 ml-1.5">(${escapeHtml(c.position)})</span>` : ''}
+          <button onclick="viewClientDetails(${c.id})" class="font-bold ${isUnrel ? 'text-rose-600 hover:text-rose-700' : (isPrio ? 'text-amber-800 hover:text-amber-900' : 'text-slate-800 hover:text-blue-600')} text-left block text-sm">
+            ${isPrio ? '⭐ ' : ''}${c.name}${c.position ? `<span class="text-xs font-medium text-blue-700 ml-1.5">(${escapeHtml(c.position)})</span>` : ''}
           </button>
           ${prioBadge}
         </div>
-        <span class="text-xs ${isUnrel ? 'text-rose-500 font-semibold' : 'text-slate-400'}">${c.company || 'Частное лицо'}</span>
+        <span class="text-xs ${isUnrel ? 'text-rose-500 font-semibold' : (isPrio ? 'text-amber-700 font-semibold' : 'text-slate-400')}">${c.company || 'Частное лицо'}</span>
         ${(() => {
           const contacts = getClientContactsList(c);
           if (contacts.length > 0) {
@@ -4360,13 +4370,14 @@ function handleDealClientSearch(query) {
 
   const matchesHtml = matches.slice(0, 12).map(c => {
     const isUnrel = isClientUnreliable(c);
+    const isPrio = isClientPriority(c);
     return `
-    <div onclick="selectDealClient(${c.id})" class="p-2.5 hover:bg-blue-50 cursor-pointer transition-colors group ${isUnrel ? 'bg-rose-50/60' : ''}">
-      <div class="flex items-center justify-between text-xs font-bold ${isUnrel ? 'text-rose-600 group-hover:text-rose-700' : 'text-slate-800 group-hover:text-blue-700'} gap-2">
-        <span class="flex items-center gap-1.5 flex-wrap">${escapeHtml(c.name)} ${getClientPriorityBadgeHtml(c)}</span>
+    <div onclick="selectDealClient(${c.id})" class="p-2.5 hover:bg-blue-50 cursor-pointer transition-colors group ${isUnrel ? 'bg-rose-50/60' : (isPrio ? 'bg-amber-50/60' : '')}">
+      <div class="flex items-center justify-between text-xs font-bold ${isUnrel ? 'text-rose-600 group-hover:text-rose-700' : (isPrio ? 'text-amber-800 group-hover:text-amber-900' : 'text-slate-800 group-hover:text-blue-700')} gap-2">
+        <span class="flex items-center gap-1.5 flex-wrap">${isPrio ? '⭐ ' : ''}${escapeHtml(c.name)} ${getClientPriorityBadgeHtml(c)}</span>
         <span class="font-mono text-blue-600 font-semibold text-[11px] shrink-0">${escapeHtml(c.phone || '—')}</span>
       </div>
-      <div class="text-[11px] ${isUnrel ? 'text-rose-500 font-medium' : 'text-slate-500'} flex items-center gap-2 mt-0.5">
+      <div class="text-[11px] ${isUnrel ? 'text-rose-500 font-medium' : (isPrio ? 'text-amber-700 font-medium' : 'text-slate-500')} flex items-center gap-2 mt-0.5">
         ${c.company ? `<span>${escapeHtml(c.company)}</span>` : '<span class="text-slate-400">Физлицо</span>'}
         ${c.inn ? `<span class="font-mono text-slate-600 bg-slate-100 px-1 rounded">ИНН: ${escapeHtml(c.inn)}</span>` : ''}
       </div>
@@ -4496,6 +4507,8 @@ function clearDealClientSearch() {
   if (badge) badge.classList.add('hidden');
   const unreliableWarn = document.getElementById('deal-unreliable-client-warning');
   if (unreliableWarn) unreliableWarn.classList.add('hidden');
+  const priorityWarn = document.getElementById('deal-priority-client-warning');
+  if (priorityWarn) priorityWarn.classList.add('hidden');
 
   const dealId = document.getElementById('deal-id')?.value;
   if (!dealId) {
@@ -4967,10 +4980,13 @@ async function loadClientsListOptions() {
 
   const clientOptions = state.clients.map(c => {
     const isUnrel = isClientUnreliable(c);
-    const isPrio = getClientPriorityCategoryForDealOrClient(c) === 'priority';
+    const isPrio = isClientPriority(c);
     const tag = isUnrel ? ' ⚠️ [НЕНАДЕЖНЫЙ]' : (isPrio ? ' ⭐ [ПРИОРИТЕТ]' : '');
-    const styleAttr = isUnrel ? ' style="color:#dc2626;font-weight:700;"' : '';
-    return `<option value="${c.id}"${styleAttr}>${escapeHtml(c.name)} (${escapeHtml(c.company || 'Физлицо')})${tag}</option>`;
+    const prefix = isPrio ? '⭐ ' : '';
+    const styleAttr = isUnrel
+      ? ' style="color:#dc2626;font-weight:700;"'
+      : (isPrio ? ' style="color:#b45309;font-weight:700;"' : '');
+    return `<option value="${c.id}"${styleAttr}>${prefix}${escapeHtml(c.name)} (${escapeHtml(c.company || 'Физлицо')})${tag}</option>`;
   }).join('');
 
   if (select) select.innerHTML = '<option value="">— Выберите клиента (или оставьте пустым) —</option>' + clientOptions;
@@ -4997,26 +5013,35 @@ async function handleDealClientChange(clientId, selectedEqId = null, fallbackPla
 
   const unreliableWarn = document.getElementById('deal-unreliable-client-warning');
   const unreliableWarnText = document.getElementById('deal-unreliable-client-warning-text');
+  const priorityWarn = document.getElementById('deal-priority-client-warning');
+  const priorityWarnText = document.getElementById('deal-priority-client-warning-text');
   const clientSelectEl = document.getElementById('deal-client');
 
   if (client) {
     const isUnrel = isClientUnreliable(client);
+    const isPrio = isClientPriority(client);
     if (searchInput) {
       searchInput.value = client.name;
       searchInput.classList.toggle('text-rose-600', isUnrel);
-      searchInput.classList.toggle('font-bold', isUnrel);
+      searchInput.classList.toggle('text-amber-800', isPrio && !isUnrel);
+      searchInput.classList.toggle('font-bold', isUnrel || isPrio);
     }
     if (clientSelectEl) {
       clientSelectEl.classList.toggle('text-rose-600', isUnrel);
-      clientSelectEl.classList.toggle('font-bold', isUnrel);
       clientSelectEl.classList.toggle('border-rose-400', isUnrel);
+      clientSelectEl.classList.toggle('text-amber-800', isPrio && !isUnrel);
+      clientSelectEl.classList.toggle('border-amber-400', isPrio && !isUnrel);
+      clientSelectEl.classList.toggle('font-bold', isUnrel || isPrio);
     }
     if (clearBtn) clearBtn.classList.remove('hidden');
     if (badge && badgeText) {
-      badgeText.textContent = `${client.name} (${client.phone})${client.company ? ' • ' + client.company : ''}${client.inn ? ' • ИНН: ' + client.inn : ''}${isUnrel ? ' • ⚠️ НЕНАДЕЖНЫЙ' : ''}`;
+      const statusSuffix = isUnrel ? ' • ⚠️ НЕНАДЕЖНЫЙ' : (isPrio ? ' • ⭐ ПРИОРИТЕТ' : '');
+      badgeText.textContent = `${isPrio ? '⭐ ' : ''}${client.name} (${client.phone})${client.company ? ' • ' + client.company : ''}${client.inn ? ' • ИНН: ' + client.inn : ''}${statusSuffix}`;
       badge.className = isUnrel
         ? 'text-xs text-rose-800 bg-rose-50 border border-rose-300 px-3 py-1.5 rounded-lg flex items-center justify-between font-bold'
-        : 'text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg flex items-center justify-between';
+        : (isPrio
+          ? 'text-xs text-amber-900 bg-amber-50 border border-amber-300 px-3 py-1.5 rounded-lg flex items-center justify-between font-bold'
+          : 'text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg flex items-center justify-between');
       badge.classList.remove('hidden');
     }
     if (unreliableWarn) {
@@ -5034,18 +5059,35 @@ async function handleDealClientChange(clientId, selectedEqId = null, fallbackPla
         unreliableWarn.classList.add('hidden');
       }
     }
+    if (priorityWarn) {
+      if (isPrio) {
+        if (priorityWarnText) {
+          priorityWarnText.textContent = `Клиент «${client.name}»${client.company ? ' (' + client.company + ')' : ''} имеет категорию «Приоритет»! Обеспечьте первоочередное обслуживание по данной сделке.`;
+        }
+        priorityWarn.classList.remove('hidden');
+        const isNewDeal = !document.getElementById('deal-id')?.value;
+        if (isNewDeal && state._lastWarnedPriorityClientId !== Number(client.id)) {
+          state._lastWarnedPriorityClientId = Number(client.id);
+          showToast(`⭐ ВНИМАНИЕ! Клиент «${client.name}» имеет категорию «ПРИОРИТЕТ»!`, 'info');
+        }
+      } else {
+        priorityWarn.classList.add('hidden');
+      }
+    }
   } else if (!clientId) {
     state._lastWarnedUnreliableClientId = null;
+    state._lastWarnedPriorityClientId = null;
     if (searchInput) {
       searchInput.value = '';
-      searchInput.classList.remove('text-rose-600', 'font-bold');
+      searchInput.classList.remove('text-rose-600', 'text-amber-800', 'font-bold');
     }
     if (clientSelectEl) {
-      clientSelectEl.classList.remove('text-rose-600', 'font-bold', 'border-rose-400');
+      clientSelectEl.classList.remove('text-rose-600', 'border-rose-400', 'text-amber-800', 'border-amber-400', 'font-bold');
     }
     if (clearBtn) clearBtn.classList.add('hidden');
     if (badge) badge.classList.add('hidden');
     if (unreliableWarn) unreliableWarn.classList.add('hidden');
+    if (priorityWarn) priorityWarn.classList.add('hidden');
   }
 
   if (!state.equipment || state.equipment.length === 0) {
