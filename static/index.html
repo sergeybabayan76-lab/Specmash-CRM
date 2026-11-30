@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.5.6">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.5.7">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.3</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.5.7</span>
         </p>
       </div>
 
@@ -2179,6 +2179,14 @@
             </button>
             <button type="button" onclick="clearDealClientSearch()" class="text-emerald-700 hover:underline text-[11px] font-bold ml-2 shrink-0">Сбросить</button>
           </div>
+          <!-- Unreliable Client Operator Warning Banner -->
+          <div id="deal-unreliable-client-warning" class="hidden p-3 bg-rose-100 border-2 border-rose-500 rounded-xl text-xs text-rose-950 flex items-start gap-2.5 shadow-sm">
+            <i data-lucide="shield-alert" class="w-5 h-5 text-rose-600 shrink-0 mt-0.5"></i>
+            <div>
+              <div class="font-extrabold text-rose-800 uppercase tracking-wide">⚠️ Внимание оператору: Ненадежный клиент!</div>
+              <div id="deal-unreliable-client-warning-text" class="font-medium text-rose-900 mt-0.5">Данному клиенту назначена категория «Ненадежный». Проверьте условия оплаты и задолженности перед оформлением сделки.</div>
+            </div>
+          </div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2446,7 +2454,7 @@
           <div id="client-duplicate-info" class="text-xs text-slate-700 pl-6 space-y-0.5 font-medium"></div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Имя и Фамилия (основной контакт) *</label>
             <input type="text" id="client-name" required placeholder="Акопян Ашот" oninput="checkClientDuplicate()" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500">
@@ -2454,6 +2462,14 @@
           <div>
             <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Должность</label>
             <input type="text" id="client-position" placeholder="Например: Директор, Главный инженер" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500">
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Категория приоритета</label>
+            <select id="client-priority-category" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-semibold outline-none focus:border-blue-500 bg-white">
+              <option value="standard">📋 Стандарт</option>
+              <option value="priority">⭐ Приоритет</option>
+              <option value="unreliable">⚠️ Ненадежный</option>
+            </select>
           </div>
         </div>
 
@@ -2993,7 +3009,10 @@
     <div class="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-2xl border border-slate-100 modal-box my-8">
       <div class="flex items-center justify-between pb-4 border-b border-slate-100 gap-2">
         <div>
-          <h3 id="view-client-name" class="font-bold text-slate-900 text-xl">Клиент</h3>
+          <div class="flex items-center gap-2 flex-wrap">
+            <h3 id="view-client-name" class="font-bold text-slate-900 text-xl">Клиент</h3>
+            <span id="view-client-priority-badge" class="text-xs"></span>
+          </div>
           <p id="view-client-company" class="text-xs text-slate-500">Компания</p>
         </div>
         <div class="flex items-center gap-2">
@@ -3275,9 +3294,9 @@
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.5.6"></script>
+  <script src="/static/app/core/router.js?v=1.2.5.7"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
   <script src="/static/app/pages/index.js?v=1.0.0"></script>
-  <script src="/static/app.js?v=1.2.5.6"></script>
+  <script src="/static/app.js?v=1.2.5.7"></script>
 </body>
 </html>

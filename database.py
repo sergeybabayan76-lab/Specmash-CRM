@@ -684,6 +684,14 @@ def format_client_contacts_summary(contacts: List[Dict[str, str]], fallback_seco
             parts.append(label)
     return "; ".join(parts)
 
+def normalize_client_priority_category(val: Optional[str]) -> str:
+    raw = str(val or "").strip().lower()
+    if raw in ("priority", "приоритет", "vip", "high"):
+        return "priority"
+    if raw in ("unreliable", "ненадежный", "ненадёжный", "bad", "risk"):
+        return "unreliable"
+    return "standard"
+
 def serialize_client_notes(
     notes: str,
     inn: str = "",
@@ -692,6 +700,7 @@ def serialize_client_notes(
     secondary_contact: str = "",
     position: str = "",
     contacts: Optional[List[Dict[str, Any]]] = None,
+    priority_category: str = "standard",
 ) -> str:
     clean_notes = (notes or "").strip()
     clean_notes = re.sub(r'\[CLIENT_REQUISITES:\{.*\}\]', '', clean_notes, flags=re.DOTALL).strip()
@@ -705,6 +714,9 @@ def serialize_client_notes(
         meta["bank_account"] = str(bank_account).strip()
     if position and str(position).strip():
         meta["position"] = str(position).strip()
+    norm_prio = normalize_client_priority_category(priority_category)
+    if norm_prio != "standard":
+        meta["priority_category"] = norm_prio
     norm_contacts = normalize_client_contacts(contacts, fallback_secondary=secondary_contact)
     if norm_contacts:
         meta["contacts"] = norm_contacts
@@ -718,7 +730,7 @@ def serialize_client_notes(
 
 def extract_client_contacts_data(raw_notes: str) -> Dict[str, Any]:
     if not raw_notes:
-        return {"position": "", "contacts": [], "secondary_contact": ""}
+        return {"position": "", "contacts": [], "secondary_contact": "", "priority_category": "standard"}
     match = re.search(r'\[CLIENT_REQUISITES:(\{.*\})\]', raw_notes, flags=re.DOTALL) or re.search(r'\[CLIENT_REQUISITES:(.*?)\]', raw_notes, flags=re.DOTALL)
     if match:
         try:
@@ -727,14 +739,16 @@ def extract_client_contacts_data(raw_notes: str) -> Dict[str, Any]:
             raw_sec = str(meta.get("secondary_contact") or "").strip()
             norm_contacts = normalize_client_contacts(meta.get("contacts"), fallback_secondary=raw_sec)
             sec_summary = format_client_contacts_summary(norm_contacts, raw_sec)
+            prio_cat = normalize_client_priority_category(meta.get("priority_category"))
             return {
                 "position": pos,
                 "contacts": norm_contacts,
                 "secondary_contact": sec_summary,
+                "priority_category": prio_cat,
             }
         except Exception:
             pass
-    return {"position": "", "contacts": [], "secondary_contact": ""}
+    return {"position": "", "contacts": [], "secondary_contact": "", "priority_category": "standard"}
 
 def extract_client_secondary_contact(raw_notes: str) -> str:
     return extract_client_contacts_data(raw_notes)["secondary_contact"]
@@ -857,6 +871,7 @@ def list_clients(q: Optional[str] = None) -> List[Dict[str, Any]]:
             item["position"] = contacts_data["position"]
             item["contacts"] = contacts_data["contacts"]
             item["secondary_contact"] = contacts_data["secondary_contact"]
+            item["priority_category"] = contacts_data["priority_category"]
             item["equipment_count"] = len(client_eq_list)
             item["equipment_list"] = client_eq_list
             item["deals_count"] = len(client_deals)
@@ -869,6 +884,7 @@ def create_client(client_data: Dict[str, Any]) -> Dict[str, Any]:
         next_id = get_next_id(client, "clients")
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         pos_val = (client_data.get("position") or "").strip()
+        prio_cat = normalize_client_priority_category(client_data.get("priority_category"))
         raw_sec = (client_data.get("secondary_contact") or "").strip()
         norm_contacts = normalize_client_contacts(client_data.get("contacts"), fallback_secondary=raw_sec)
         sec_contact = format_client_contacts_summary(norm_contacts, raw_sec)
@@ -880,6 +896,7 @@ def create_client(client_data: Dict[str, Any]) -> Dict[str, Any]:
             secondary_contact=sec_contact,
             position=pos_val,
             contacts=norm_contacts,
+            priority_category=prio_cat,
         )
         payload = {
             "id": next_id,
@@ -902,6 +919,7 @@ def create_client(client_data: Dict[str, Any]) -> Dict[str, Any]:
         item["position"] = pos_val
         item["contacts"] = norm_contacts
         item["secondary_contact"] = sec_contact
+        item["priority_category"] = prio_cat
         item["notes"] = (client_data.get("notes") or "").strip()
         item["equipment_count"] = 0
         item["equipment_list"] = []
@@ -927,6 +945,7 @@ def get_crm_client(client_id: int) -> Dict[str, Any]:
         c["position"] = contacts_data["position"]
         c["contacts"] = contacts_data["contacts"]
         c["secondary_contact"] = contacts_data["secondary_contact"]
+        c["priority_category"] = contacts_data["priority_category"]
 
         eq_r = client.get("/equipment", params={"client_id": f"eq.{client_id}", "order": "id.desc"})
         client_eq = list(eq_r.json() if eq_r.status_code == 200 else [])
@@ -981,6 +1000,7 @@ def update_client(client_id: int, client_data: Dict[str, Any]) -> Dict[str, Any]
         new_bank = client_data.get("bank_name") if "bank_name" in client_data and client_data["bank_name"] is not None else old_bank
         new_acc = client_data.get("bank_account") if "bank_account" in client_data and client_data["bank_account"] is not None else old_acc
         new_pos = str(client_data.get("position") or "").strip() if "position" in client_data and client_data["position"] is not None else old_contacts_data["position"]
+        new_prio_cat = normalize_client_priority_category(client_data.get("priority_category")) if "priority_category" in client_data and client_data["priority_category"] is not None else old_contacts_data["priority_category"]
         raw_sec_in = str(client_data.get("secondary_contact") or "").strip() if "secondary_contact" in client_data and client_data["secondary_contact"] is not None else old_contacts_data["secondary_contact"]
         if "contacts" in client_data and client_data["contacts"] is not None:
             new_contacts = normalize_client_contacts(client_data["contacts"], fallback_secondary=raw_sec_in)
@@ -999,6 +1019,7 @@ def update_client(client_id: int, client_data: Dict[str, Any]) -> Dict[str, Any]
             secondary_contact=new_sec,
             position=new_pos,
             contacts=new_contacts,
+            priority_category=new_prio_cat,
         )
 
         payload = {
@@ -1023,6 +1044,7 @@ def update_client(client_id: int, client_data: Dict[str, Any]) -> Dict[str, Any]
             "position": new_pos,
             "contacts": new_contacts,
             "secondary_contact": new_sec,
+            "priority_category": new_prio_cat,
             "notes": new_notes_raw,
             "message": "Данные клиента обновлены"
         }
@@ -1889,7 +1911,7 @@ def list_deals(stage: Optional[str] = None, q: Optional[str] = None, deal_type: 
         return []
     with get_database_client() as client:
         params = {
-            "select": "*,clients(name,company,phone),equipment(name,serial_vin)",
+            "select": "*,clients(name,company,phone,notes),equipment(name,serial_vin)",
             "order": "id.desc"
         }
         if stage and stage != "all":
@@ -1944,9 +1966,11 @@ def list_deals(stage: Optional[str] = None, q: Optional[str] = None, deal_type: 
             item["bank_name"] = sales_extra["bank_name"]
             item["sales_items"] = sales_extra["sales_items"]
             _, eq_plate = parse_equipment_notes(eq.get("notes") or "")
+            cl_contacts_meta = extract_client_contacts_data(cl.get("notes") or "")
             item["client_name"] = cl.get("name", "")
             item["client_company"] = cl.get("company", "")
             item["client_phone"] = cl.get("phone", "")
+            item["client_priority_category"] = cl_contacts_meta["priority_category"]
             item["equipment_name"] = summary_name if (dtype == "sales" and summary_name) else eq.get("name", "")
             item["equipment_vin"] = eq.get("serial_vin", "")
             item["equipment_license_plate"] = eq_plate
@@ -2025,12 +2049,14 @@ def create_deal(deal_data: Dict[str, Any]) -> Dict[str, Any]:
         cl_name = ""
         cl_comp = ""
         cl_phone = ""
+        cl_prio_cat = "standard"
         if client_id:
             cr = client.get("/clients", params={"id": f"eq.{client_id}"}).json()
             if cr:
                 cl_name = cr[0].get("name", "")
                 cl_comp = cr[0].get("company", "")
                 cl_phone = cr[0].get("phone", "")
+                cl_prio_cat = extract_client_contacts_data(cr[0].get("notes") or "")["priority_category"]
 
         eq_name = ""
         eq_vin = ""
@@ -2058,6 +2084,7 @@ def create_deal(deal_data: Dict[str, Any]) -> Dict[str, Any]:
             "client_name": cl_name,
             "client_company": cl_comp,
             "client_phone": cl_phone,
+            "client_priority_category": cl_prio_cat,
             "equipment_name": sales_eq_name if (deal_type == "sales" and sales_eq_name) else eq_name,
             "equipment_vin": eq_vin,
             "equipment_license_plate": eq_plate,
@@ -2068,7 +2095,7 @@ def create_deal(deal_data: Dict[str, Any]) -> Dict[str, Any]:
 
 def get_deal(deal_id: int) -> Dict[str, Any]:
     with get_database_client() as client:
-        r = client.get("/deals", params={"id": f"eq.{deal_id}", "select": "*,clients(name,company,phone,email),equipment(name,serial_vin,operating_hours)"})
+        r = client.get("/deals", params={"id": f"eq.{deal_id}", "select": "*,clients(name,company,phone,email,notes),equipment(name,serial_vin,operating_hours,notes)"})
         rows = r.json()
         if not rows:
             raise KeyError("Сделка не найдена")
@@ -2097,6 +2124,7 @@ def get_deal(deal_id: int) -> Dict[str, Any]:
         d["client_company"] = cl.get("company", "")
         d["client_phone"] = cl.get("phone", "")
         d["client_email"] = cl.get("email", "")
+        d["client_priority_category"] = extract_client_contacts_data(cl.get("notes") or "")["priority_category"]
         _, eq_plate = parse_equipment_notes(eq.get("notes") or "")
         d["equipment_name"] = s_eq_name if (dtype == "sales" and s_eq_name) else eq.get("name", "")
         d["equipment_vin"] = eq.get("serial_vin", "")
@@ -2671,7 +2699,7 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
             "selected_month": "all"
         }
     with get_database_client() as client:
-        all_deals = client.get("/deals", params={"select": "*,clients(name,company),equipment(name)", "order": "id.desc"}).json() or []
+        all_deals = client.get("/deals", params={"select": "*,clients(name,company,notes),equipment(name)", "order": "id.desc"}).json() or []
         closed_stages = ("completed", "ready", "invoiced", "paid", "issued", "parts_paid", "parts_shipped", "sales_delivered")
 
         years_set = {datetime.now().year, datetime.now().year - 1, datetime.now().year - 2}
@@ -2935,8 +2963,10 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
                 "stage": d.get("stage"),
                 "created_at": d.get("created_at"),
                 "completed_at": d.get("completed_at"),
+                "client_id": d.get("client_id"),
                 "client_name": cl.get("name") or "—",
                 "client_company": cl.get("company") or "",
+                "client_priority_category": extract_client_contacts_data(cl.get("notes") or "")["priority_category"],
                 "equipment_name": eq.get("name") or "—"
             })
 
@@ -2963,6 +2993,7 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
                     "id": cid,
                     "name": c_name,
                     "company": c_comp,
+                    "priority_category": extract_client_contacts_data(cl.get("notes") or "")["priority_category"],
                     "total_spent": 0.0,
                     "by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
                     "completed_deals": 0,

@@ -2052,20 +2052,23 @@ function renderTopClients(topClients) {
   }
 
   const canViewRev = hasUserPerm('can_view_revenue');
-  container.innerHTML = topClients.map((c, idx) => `
+  container.innerHTML = topClients.map((c, idx) => {
+    const isUnrel = isClientUnreliable(c);
+    return `
     <div class="flex items-center justify-between p-2.5 rounded-lg hover:bg-slate-50 transition-colors border border-slate-100">
       <div class="flex items-center gap-3 min-w-0">
         <span class="w-6 h-6 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center text-xs font-bold font-mono shrink-0">${idx + 1}</span>
         <div class="min-w-0">
-          <div class="text-xs font-bold text-slate-800 truncate">${escapeHtml(c.name)}</div>
-          <div class="text-[11px] text-slate-400 truncate">${escapeHtml(c.company || 'Частный заказчик')} • ${c.completed_deals} нарядов</div>
+          <div class="text-xs font-bold ${isUnrel ? 'text-rose-600' : 'text-slate-800'} truncate flex items-center gap-1.5">${escapeHtml(c.name)} ${getClientPriorityBadgeHtml(c)}</div>
+          <div class="text-[11px] ${isUnrel ? 'text-rose-500 font-semibold' : 'text-slate-400'} truncate">${escapeHtml(c.company || 'Частный заказчик')} • ${c.completed_deals} нарядов</div>
         </div>
       </div>
       ${canViewRev
         ? `<div class="text-xs font-bold text-emerald-600 font-mono shrink-0">${formatMoney(c.total_spent)}</div>`
         : `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-100 shrink-0">${c.completed_deals} нарядов</span>`}
     </div>
-  `).join('');
+  `;
+  }).join('');
 }
 
 function renderSalesTopClients(salesTopClients) {
@@ -2079,13 +2082,14 @@ function renderSalesTopClients(salesTopClients) {
   const canViewRev = hasUserPerm('can_view_revenue');
   container.innerHTML = salesTopClients.map((c, idx) => {
     const dealsLabel = (c.completed_deals || 0) > 0 ? `${c.completed_deals} сделок` : `${c.deals_count || 0} сделок`;
+    const isUnrel = isClientUnreliable(c);
     return `
       <div class="flex items-center justify-between p-2.5 rounded-lg hover:bg-slate-50 transition-colors border border-slate-100 gap-2">
         <div class="flex items-center gap-3 min-w-0">
           <span class="w-6 h-6 rounded-full bg-indigo-50 text-indigo-700 flex items-center justify-center text-xs font-bold font-mono shrink-0">${idx + 1}</span>
           <div class="min-w-0">
-            <div class="text-xs font-bold text-slate-800 truncate">${escapeHtml(c.name)}</div>
-            <div class="text-[11px] text-slate-400 truncate">${escapeHtml(c.company || 'Частный заказчик')} • ${dealsLabel}</div>
+            <div class="text-xs font-bold ${isUnrel ? 'text-rose-600' : 'text-slate-800'} truncate flex items-center gap-1.5">${escapeHtml(c.name)} ${getClientPriorityBadgeHtml(c)}</div>
+            <div class="text-[11px] ${isUnrel ? 'text-rose-500 font-semibold' : 'text-slate-400'} truncate">${escapeHtml(c.company || 'Частный заказчик')} • ${dealsLabel}</div>
           </div>
         </div>
         ${canViewRev
@@ -2200,6 +2204,7 @@ function renderRecentDeals(deals, targetRows = 6) {
   const renderedRows = items.map(d => {
     const isParts = d.deal_type === 'parts_sale';
     const isSales = d.deal_type === 'sales';
+    const isUnrel = isClientUnreliable(d);
     const stageList = isParts ? PARTS_KANBAN_STAGES : (isSales ? SALES_KANBAN_STAGES : SERVICE_KANBAN_STAGES);
     const stageObj = stageList.find(s => s.id === d.stage) || { label: d.stage };
     const deptBadge = isParts
@@ -2216,7 +2221,7 @@ function renderRecentDeals(deals, targetRows = 6) {
             ${deptBadge}
           </div>
           <div class="text-[11px] text-slate-500 mt-0.5 truncate">
-            ${escapeHtml(d.client_name || 'Без клиента')} • ${escapeHtml(d.equipment_name || 'Техника не выбрана')}
+            <span class="${isUnrel ? 'text-rose-600 font-bold' : ''}">${escapeHtml(d.client_name || 'Без клиента')}${isUnrel ? ' (Ненадежный)' : ''}</span> • ${escapeHtml(d.equipment_name || 'Техника не выбрана')}
           </div>
         </div>
         <div class="text-right shrink-0">
@@ -2714,7 +2719,10 @@ function renderDealsList() {
     const isLocked = isDealLockedForUser(deal);
     const isFailed = (deal.closing_outcome === 'failed' || deal.stage === 'cancelled');
     const isCompletedSuccess = (deal.stage === 'completed' && !isFailed);
+    const isInvoicedOverdue = isDealInvoicedOverdue(deal);
     const isOverdue = isDealReadyOverdue(deal);
+    const isUnreliableClient = isClientUnreliable(deal);
+    const clientPriorityBadge = getClientPriorityBadgeHtml(deal);
     const dealCurr = normalizeDealCurrency(deal.currency);
 
     // Bitrix24 Pipeline Chevrons using activeStages
@@ -2735,12 +2743,14 @@ function renderDealsList() {
       `;
     }).join('');
 
-    // Requirement 2.3: Green for successful completion, Red for failed completion
+    // Requirement 2.3 & Requirement 1: Green for successful completion, Red for failed completion, Orange if >30 days after deadline in 'invoiced' stage
     let rowClass = 'hover:bg-slate-50/80 transition-colors';
     if (isFailed) {
       rowClass = 'deal-row-failed bg-rose-50/90 hover:bg-rose-100/80 border-l-4 border-l-rose-600 transition-colors';
     } else if (isCompletedSuccess) {
       rowClass = 'deal-row-success bg-emerald-50/80 hover:bg-emerald-100/70 border-l-4 border-l-emerald-600 transition-colors';
+    } else if (isInvoicedOverdue) {
+      rowClass = 'bg-orange-100/90 hover:bg-orange-200/80 border-l-4 border-l-orange-500 transition-colors';
     } else if (isOverdue) {
       rowClass = 'bg-rose-50/70 hover:bg-rose-100/60 border-l-4 border-l-rose-600 transition-colors';
     }
@@ -2759,6 +2769,7 @@ function renderDealsList() {
                 ${typeBadge}
                 ${isFailed ? '<span class="bg-rose-600 text-white font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 shadow-xs"><i data-lucide="x-circle" class="w-3 h-3"></i> ❌ Не удачно (В архиве)</span>' : ''}
                 ${isCompletedSuccess ? '<span class="bg-emerald-600 text-white font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 shadow-xs"><i data-lucide="check-circle-2" class="w-3 h-3"></i> ✅ Удачно завершена</span>' : ''}
+                ${isInvoicedOverdue ? '<span class="bg-orange-500 text-white font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 w-fit shadow-xs"><i data-lucide="alert-triangle" class="w-3 h-3"></i> Фактура выписана &gt; 30 дней после дедлайна</span>' : ''}
                 ${isOverdue ? '<span class="bg-rose-600 text-white font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 w-fit shadow-xs"><i data-lucide="clock" class="w-3 h-3"></i> Ожидает выдачи &gt; 30 дней</span>' : ''}
                 ${isLocked ? '<span class="bg-amber-100 text-amber-800 text-[10px] font-bold px-1.5 py-0.2 rounded flex items-center gap-1 border border-amber-300"><i data-lucide="lock" class="w-3 h-3"></i> Закрыто</span>' : ''}
                 ${deal.deal_type === 'sales' ? (Number(deal.discount || 0) > 0 ? `<span class="bg-rose-50 text-rose-700 border border-rose-200 text-[10px] px-1.5 py-0.2 rounded font-mono font-semibold">Скидка: ${formatMoney(deal.discount, dealCurr)}</span>` : '') : `<span class="bg-amber-50 text-amber-700 border border-amber-200 text-[10px] px-1.5 py-0.2 rounded font-mono font-semibold" title="Списано запчастей на сумму ${formatMoney(deal.parts_selling_total || 0)}">${Number(deal.parts_count || 0)} з/ч</span>`}
@@ -2767,21 +2778,22 @@ function renderDealsList() {
           </div>
         </td>
 
-        <!-- Requirement #2: Client and Company name (clickable to view Client Card) -->
+        <!-- Requirement #2 & #3: Client and Company name (red if unreliable, clickable to view Client Card) -->
         <td class="p-3.5 text-xs">
           ${deal.client_company ? (deal.client_id ? `
-          <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="font-bold text-slate-900 hover:text-blue-600 hover:underline flex items-center gap-1.5 text-left transition-colors cursor-pointer" title="Открыть карточку клиента для просмотра">
-            <i data-lucide="building" class="w-3.5 h-3.5 text-blue-600 flex-shrink-0"></i><span>${deal.client_company}</span>
-          </button>` : `<div class="font-bold text-slate-900 flex items-center gap-1.5"><i data-lucide="building" class="w-3.5 h-3.5 text-blue-600 flex-shrink-0"></i><span>${deal.client_company}</span></div>`) : ''}
+          <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="font-bold ${isUnreliableClient ? 'text-rose-600 hover:text-rose-700' : 'text-slate-900 hover:text-blue-600'} hover:underline flex items-center gap-1.5 text-left transition-colors cursor-pointer" title="Открыть карточку клиента для просмотра">
+            <i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : 'text-blue-600'} flex-shrink-0"></i><span>${deal.client_company}</span>
+          </button>` : `<div class="font-bold ${isUnreliableClient ? 'text-rose-600' : 'text-slate-900'} flex items-center gap-1.5"><i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : 'text-blue-600'} flex-shrink-0"></i><span>${deal.client_company}</span></div>`) : ''}
           ${deal.client_id ? `
-          <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="${deal.client_company ? 'text-slate-600 font-medium' : 'font-bold text-slate-800'} hover:text-blue-600 hover:underline flex items-center gap-1 text-left transition-colors cursor-pointer" title="Открыть карточку клиента для просмотра">
-            ${deal.client_company ? '<i data-lucide="user" class="w-3 h-3 text-slate-400 flex-shrink-0"></i>' : ''}
+          <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="${isUnreliableClient ? 'font-bold text-rose-600 hover:text-rose-700' : (deal.client_company ? 'text-slate-600 font-medium hover:text-blue-600' : 'font-bold text-slate-800 hover:text-blue-600')} hover:underline flex items-center gap-1 text-left transition-colors cursor-pointer flex-wrap" title="Открыть карточку клиента для просмотра">
+            ${deal.client_company ? `<i data-lucide="user" class="w-3 h-3 ${isUnreliableClient ? 'text-rose-500' : 'text-slate-400'} flex-shrink-0"></i>` : ''}
             <span>${deal.client_name || 'Не указан'}</span>
           </button>` : `
-          <div class="${deal.client_company ? 'text-slate-600 font-medium' : 'font-bold text-slate-800'} flex items-center gap-1">
-            ${deal.client_company ? '<i data-lucide="user" class="w-3 h-3 text-slate-400 flex-shrink-0"></i>' : ''}
+          <div class="${isUnreliableClient ? 'font-bold text-rose-600' : (deal.client_company ? 'text-slate-600 font-medium' : 'font-bold text-slate-800')} flex items-center gap-1 flex-wrap">
+            ${deal.client_company ? `<i data-lucide="user" class="w-3 h-3 ${isUnreliableClient ? 'text-rose-500' : 'text-slate-400'} flex-shrink-0"></i>` : ''}
             <span>${deal.client_name || 'Не указан'}</span>
           </div>`}
+          ${clientPriorityBadge ? `<div class="mt-0.5">${clientPriorityBadge}</div>` : ''}
           <div class="text-slate-400 text-[11px] font-mono">${deal.client_phone || '—'}</div>
         </td>
 
@@ -3080,10 +3092,66 @@ function isDealReadyOverdue(deal) {
   if (!deal || deal.stage !== 'ready') return false;
   const refDateStr = deal.completed_at || deal.created_at;
   if (!refDateStr) return false;
-  const refTime = new Date(refDateStr).getTime();
-  if (isNaN(refTime)) return false;
+  const refTime = parseDealTimestamp(refDateStr);
+  if (!refTime) return false;
   const diffDays = (Date.now() - refTime) / (1000 * 60 * 60 * 24);
   return diffDays > 30;
+}
+
+// Check if deal in "invoiced" ("Фактура выписана") stage is > 30 days past its deadline (or completed_at/created_at fallback)
+function isDealInvoicedOverdue(deal) {
+  if (!deal || deal.stage !== 'invoiced') return false;
+  const refDateStr = deal.deadline || deal.completed_at || deal.created_at;
+  if (!refDateStr) return false;
+  const refTime = parseDealTimestamp(refDateStr);
+  if (!refTime) return false;
+  const diffDays = (Date.now() - refTime) / (1000 * 60 * 60 * 24);
+  return diffDays > 30;
+}
+
+function normalizeClientPriorityCategory(val) {
+  const raw = String(val || '').trim().toLowerCase();
+  if (raw === 'priority' || raw === 'приоритет') return 'priority';
+  if (raw === 'unreliable' || raw === 'ненадежный' || raw === 'ненадёжный') return 'unreliable';
+  return 'standard';
+}
+
+function getClientPriorityCategoryForDealOrClient(obj) {
+  if (!obj) return 'standard';
+  if (obj.client_priority_category) {
+    const direct = normalizeClientPriorityCategory(obj.client_priority_category);
+    if (direct !== 'standard') return direct;
+  }
+  if (obj.priority_category) {
+    const direct = normalizeClientPriorityCategory(obj.priority_category);
+    if (direct !== 'standard') return direct;
+  }
+  const cid = obj.client_id !== undefined ? obj.client_id : obj.id;
+  if (cid && Array.isArray(state.clients)) {
+    const found = state.clients.find(c => Number(c.id) === Number(cid));
+    if (found && found.priority_category) {
+      return normalizeClientPriorityCategory(found.priority_category);
+    }
+  }
+  return 'standard';
+}
+
+function isClientUnreliable(obj) {
+  return getClientPriorityCategoryForDealOrClient(obj) === 'unreliable';
+}
+
+function getClientPriorityBadgeHtml(obj, showStandard = false) {
+  const cat = getClientPriorityCategoryForDealOrClient(obj);
+  if (cat === 'unreliable') {
+    return '<span class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-bold shrink-0">⚠️ Ненадежный</span>';
+  }
+  if (cat === 'priority') {
+    return '<span class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold shrink-0">⭐ Приоритет</span>';
+  }
+  if (showStandard) {
+    return '<span class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold shrink-0">📋 Стандарт</span>';
+  }
+  return '';
 }
 
 function renderKanbanCard(deal) {
@@ -3109,7 +3177,10 @@ function renderKanbanCard(deal) {
   const isFailed = (deal.closing_outcome === 'failed' || deal.stage === 'cancelled');
   const isCompletedSuccess = (deal.stage === 'completed' && !isFailed);
   const isLocked = isDealLockedForUser(deal);
+  const isInvoicedOverdue = isDealInvoicedOverdue(deal);
   const isOverdue = isDealReadyOverdue(deal);
+  const isUnreliableClient = isClientUnreliable(deal);
+  const clientPriorityBadge = getClientPriorityBadgeHtml(deal);
   const dealCurr = normalizeDealCurrency(deal.currency);
 
   let cardStyling = 'bg-white border border-slate-200/90 shadow-sm';
@@ -3117,6 +3188,8 @@ function renderKanbanCard(deal) {
     cardStyling = 'deal-card-failed bg-rose-50/95 border-2 border-rose-500 shadow-sm shadow-rose-200 text-rose-950 ring-2 ring-rose-300/40';
   } else if (isCompletedSuccess) {
     cardStyling = 'deal-card-success bg-emerald-50/95 border-2 border-emerald-500 shadow-sm shadow-emerald-200 text-emerald-950 ring-2 ring-emerald-300/40';
+  } else if (isInvoicedOverdue) {
+    cardStyling = 'bg-orange-50/95 border-2 border-orange-500 shadow-sm shadow-orange-200 ring-2 ring-orange-400/40 text-orange-950';
   } else if (isOverdue) {
     cardStyling = 'bg-rose-50/95 border-2 border-rose-500 shadow-sm shadow-rose-200 ring-2 ring-rose-400/40 text-rose-950';
   } else if (isLocked) {
@@ -3152,6 +3225,7 @@ function renderKanbanCard(deal) {
          onclick="openDealModal(${deal.id})">
 
       ${failedBanner}
+      ${isInvoicedOverdue ? `<div class="flex items-center gap-1.5 text-[10px] font-bold text-orange-800 bg-orange-100 border border-orange-300 px-2 py-0.5 rounded-md w-fit"><i data-lucide="alert-triangle" class="w-3 h-3 text-orange-600 flex-shrink-0"></i><span>Фактура выписана &gt; 30 дней после дедлайна</span></div>` : ''}
       ${isOverdue ? `<div class="flex items-center gap-1.5 text-[10px] font-bold text-rose-700 bg-rose-100/90 border border-rose-300 px-2 py-0.5 rounded-md w-fit"><i data-lucide="clock" class="w-3 h-3 text-rose-600 flex-shrink-0"></i><span>Ожидает выдачи &gt; 30 дней</span></div>` : ''}
 
       <div class="flex items-start justify-between gap-2">
@@ -3163,25 +3237,27 @@ function renderKanbanCard(deal) {
         </div>
       </div>
 
-      <!-- Requirement #2: Client and Company name (clickable to view Client & Equipment cards) -->
+      <!-- Requirement #2 & #3: Client and Company name (red if unreliable, clickable to view Client & Equipment cards) -->
       <div class="space-y-1 text-[11px] text-slate-500 border-t border-slate-100 pt-2">
         ${deal.client_company ? (deal.client_id ? `
-        <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="w-full flex items-center gap-1.5 font-bold text-slate-900 hover:text-blue-600 hover:underline truncate text-left transition-colors" title="Открыть карточку клиента: ${escapeHtml(deal.client_company)}">
-          <i data-lucide="building" class="w-3.5 h-3.5 text-blue-600 flex-shrink-0"></i>
+        <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="w-full flex items-center gap-1.5 font-bold ${isUnreliableClient ? 'text-rose-600 hover:text-rose-700' : 'text-slate-900 hover:text-blue-600'} hover:underline truncate text-left transition-colors" title="Открыть карточку клиента: ${escapeHtml(deal.client_company)}">
+          <i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : 'text-blue-600'} flex-shrink-0"></i>
           <span class="truncate">${deal.client_company}</span>
         </button>` : `
-        <div class="flex items-center gap-1.5 font-bold text-slate-900 truncate" title="${deal.client_company}">
-          <i data-lucide="building" class="w-3.5 h-3.5 text-blue-600 flex-shrink-0"></i>
+        <div class="flex items-center gap-1.5 font-bold ${isUnreliableClient ? 'text-rose-600' : 'text-slate-900'} truncate" title="${deal.client_company}">
+          <i data-lucide="building" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-600' : 'text-blue-600'} flex-shrink-0"></i>
           <span class="truncate">${deal.client_company}</span>
         </div>`) : ''}
         ${deal.client_id ? `
-        <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="w-full flex items-center gap-1.5 font-medium text-slate-700 hover:text-blue-600 hover:underline truncate text-left transition-colors" title="Открыть карточку клиента для просмотра">
-          <i data-lucide="user" class="w-3.5 h-3.5 text-slate-400 flex-shrink-0"></i>
+        <button type="button" onclick="openClientCardFromDeal(${deal.client_id}, event)" class="w-full flex items-center gap-1.5 ${isUnreliableClient ? 'font-bold text-rose-600 hover:text-rose-700' : 'font-medium text-slate-700 hover:text-blue-600'} hover:underline truncate text-left transition-colors" title="Открыть карточку клиента для просмотра">
+          <i data-lucide="user" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-500' : 'text-slate-400'} flex-shrink-0"></i>
           <span class="truncate">${deal.client_name || 'Клиент не указан'}</span>
+          ${clientPriorityBadge}
         </button>` : `
-        <div class="flex items-center gap-1.5 font-medium text-slate-700 truncate">
-          <i data-lucide="user" class="w-3.5 h-3.5 text-slate-400 flex-shrink-0"></i>
+        <div class="flex items-center gap-1.5 ${isUnreliableClient ? 'font-bold text-rose-600' : 'font-medium text-slate-700'} truncate">
+          <i data-lucide="user" class="w-3.5 h-3.5 ${isUnreliableClient ? 'text-rose-500' : 'text-slate-400'} flex-shrink-0"></i>
           <span class="truncate">${deal.client_name || 'Клиент не указан'}</span>
+          ${clientPriorityBadge}
         </div>`}
         ${deal.deal_type === 'parts_sale' ? `
         <div class="flex items-center gap-1.5 text-emerald-700 font-medium text-[11px]">
@@ -3336,13 +3412,18 @@ function renderClientsTable() {
         `).join('') + (fleet.length > 3 ? `<div class="text-[10px] text-slate-400 font-medium">+ еще ${fleet.length - 3} ед.</div>` : '') + `</div>`
       : '';
 
+    const isUnrel = isClientUnreliable(c);
+    const prioBadge = getClientPriorityBadgeHtml(c, true);
     return `
-    <tr class="hover:bg-slate-50/80 transition-colors">
+    <tr class="hover:bg-slate-50/80 transition-colors ${isUnrel ? 'bg-rose-50/30' : ''}">
       <td class="p-3.5">
-        <button onclick="viewClientDetails(${c.id})" class="font-bold text-slate-800 hover:text-blue-600 text-left block text-sm">
-          ${c.name}${c.position ? `<span class="text-xs font-medium text-blue-700 ml-1.5">(${escapeHtml(c.position)})</span>` : ''}
-        </button>
-        <span class="text-xs text-slate-400">${c.company || 'Частное лицо'}</span>
+        <div class="flex items-center gap-2 flex-wrap">
+          <button onclick="viewClientDetails(${c.id})" class="font-bold ${isUnrel ? 'text-rose-600 hover:text-rose-700' : 'text-slate-800 hover:text-blue-600'} text-left block text-sm">
+            ${c.name}${c.position ? `<span class="text-xs font-medium text-blue-700 ml-1.5">(${escapeHtml(c.position)})</span>` : ''}
+          </button>
+          ${prioBadge}
+        </div>
+        <span class="text-xs ${isUnrel ? 'text-rose-500 font-semibold' : 'text-slate-400'}">${c.company || 'Частное лицо'}</span>
         ${(() => {
           const contacts = getClientContactsList(c);
           if (contacts.length > 0) {
@@ -3481,7 +3562,16 @@ async function viewClientDetails(clientId) {
     const client = await res.json();
     if (client && client.id) state.viewingClientId = client.id;
 
-    document.getElementById('view-client-name').textContent = client.name + (client.position ? ` (${client.position})` : '');
+    const isUnrel = isClientUnreliable(client);
+    const nameViewEl = document.getElementById('view-client-name');
+    if (nameViewEl) {
+      nameViewEl.textContent = client.name + (client.position ? ` (${client.position})` : '');
+      nameViewEl.className = `font-bold ${isUnrel ? 'text-rose-600' : 'text-slate-900'} text-xl`;
+    }
+    const prioViewBadge = document.getElementById('view-client-priority-badge');
+    if (prioViewBadge) {
+      prioViewBadge.innerHTML = getClientPriorityBadgeHtml(client, true);
+    }
     document.getElementById('view-client-company').textContent = client.company || 'Частный заказчик';
     document.getElementById('view-client-phone').textContent = client.phone;
     const secContactViewEl = document.getElementById('view-client-secondary-contact');
@@ -4268,18 +4358,21 @@ function handleDealClientSearch(query) {
     </div>
   ` : '';
 
-  const matchesHtml = matches.slice(0, 12).map(c => `
-    <div onclick="selectDealClient(${c.id})" class="p-2.5 hover:bg-blue-50 cursor-pointer transition-colors group">
-      <div class="flex items-center justify-between text-xs font-bold text-slate-800 group-hover:text-blue-700">
-        <span>${escapeHtml(c.name)}</span>
-        <span class="font-mono text-blue-600 font-semibold text-[11px]">${escapeHtml(c.phone || '—')}</span>
+  const matchesHtml = matches.slice(0, 12).map(c => {
+    const isUnrel = isClientUnreliable(c);
+    return `
+    <div onclick="selectDealClient(${c.id})" class="p-2.5 hover:bg-blue-50 cursor-pointer transition-colors group ${isUnrel ? 'bg-rose-50/60' : ''}">
+      <div class="flex items-center justify-between text-xs font-bold ${isUnrel ? 'text-rose-600 group-hover:text-rose-700' : 'text-slate-800 group-hover:text-blue-700'} gap-2">
+        <span class="flex items-center gap-1.5 flex-wrap">${escapeHtml(c.name)} ${getClientPriorityBadgeHtml(c)}</span>
+        <span class="font-mono text-blue-600 font-semibold text-[11px] shrink-0">${escapeHtml(c.phone || '—')}</span>
       </div>
-      <div class="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
+      <div class="text-[11px] ${isUnrel ? 'text-rose-500 font-medium' : 'text-slate-500'} flex items-center gap-2 mt-0.5">
         ${c.company ? `<span>${escapeHtml(c.company)}</span>` : '<span class="text-slate-400">Физлицо</span>'}
         ${c.inn ? `<span class="font-mono text-slate-600 bg-slate-100 px-1 rounded">ИНН: ${escapeHtml(c.inn)}</span>` : ''}
       </div>
     </div>
-  `).join('');
+  `;
+  }).join('');
 
   resultsDropdown.innerHTML = matchesHtml + createNewBlockHtml;
   resultsDropdown.classList.remove('hidden');
@@ -4401,6 +4494,8 @@ function clearDealClientSearch() {
 
   const badge = document.getElementById('deal-client-selected-badge');
   if (badge) badge.classList.add('hidden');
+  const unreliableWarn = document.getElementById('deal-unreliable-client-warning');
+  if (unreliableWarn) unreliableWarn.classList.add('hidden');
 
   const dealId = document.getElementById('deal-id')?.value;
   if (!dealId) {
@@ -4870,9 +4965,13 @@ async function loadClientsListOptions() {
   const taskClientSelect = document.getElementById('task-client');
   const eqClientSelect = document.getElementById('equipment-client');
 
-  const clientOptions = state.clients.map(c => `
-    <option value="${c.id}">${c.name} (${c.company || 'Физлицо'})</option>
-  `).join('');
+  const clientOptions = state.clients.map(c => {
+    const isUnrel = isClientUnreliable(c);
+    const isPrio = getClientPriorityCategoryForDealOrClient(c) === 'priority';
+    const tag = isUnrel ? ' ⚠️ [НЕНАДЕЖНЫЙ]' : (isPrio ? ' ⭐ [ПРИОРИТЕТ]' : '');
+    const styleAttr = isUnrel ? ' style="color:#dc2626;font-weight:700;"' : '';
+    return `<option value="${c.id}"${styleAttr}>${escapeHtml(c.name)} (${escapeHtml(c.company || 'Физлицо')})${tag}</option>`;
+  }).join('');
 
   if (select) select.innerHTML = '<option value="">— Выберите клиента (или оставьте пустым) —</option>' + clientOptions;
   if (eqClientSelect) eqClientSelect.innerHTML = `<option value="">— Без привязки / На балансе СТО —</option>` + clientOptions;
@@ -4896,17 +4995,57 @@ async function handleDealClientChange(clientId, selectedEqId = null, fallbackPla
     viewClientBtn.classList.toggle('hidden', !clientId || Number(clientId) <= 0);
   }
 
+  const unreliableWarn = document.getElementById('deal-unreliable-client-warning');
+  const unreliableWarnText = document.getElementById('deal-unreliable-client-warning-text');
+  const clientSelectEl = document.getElementById('deal-client');
+
   if (client) {
-    if (searchInput) searchInput.value = client.name;
+    const isUnrel = isClientUnreliable(client);
+    if (searchInput) {
+      searchInput.value = client.name;
+      searchInput.classList.toggle('text-rose-600', isUnrel);
+      searchInput.classList.toggle('font-bold', isUnrel);
+    }
+    if (clientSelectEl) {
+      clientSelectEl.classList.toggle('text-rose-600', isUnrel);
+      clientSelectEl.classList.toggle('font-bold', isUnrel);
+      clientSelectEl.classList.toggle('border-rose-400', isUnrel);
+    }
     if (clearBtn) clearBtn.classList.remove('hidden');
     if (badge && badgeText) {
-      badgeText.textContent = `${client.name} (${client.phone})${client.company ? ' • ' + client.company : ''}${client.inn ? ' • ИНН: ' + client.inn : ''}`;
+      badgeText.textContent = `${client.name} (${client.phone})${client.company ? ' • ' + client.company : ''}${client.inn ? ' • ИНН: ' + client.inn : ''}${isUnrel ? ' • ⚠️ НЕНАДЕЖНЫЙ' : ''}`;
+      badge.className = isUnrel
+        ? 'text-xs text-rose-800 bg-rose-50 border border-rose-300 px-3 py-1.5 rounded-lg flex items-center justify-between font-bold'
+        : 'text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg flex items-center justify-between';
       badge.classList.remove('hidden');
     }
+    if (unreliableWarn) {
+      if (isUnrel) {
+        if (unreliableWarnText) {
+          unreliableWarnText.textContent = `Клиент «${client.name}»${client.company ? ' (' + client.company + ')' : ''} имеет статус «Ненадежный»! Обязательно согласуйте условия оплаты перед оформлением сделки.`;
+        }
+        unreliableWarn.classList.remove('hidden');
+        const isNewDeal = !document.getElementById('deal-id')?.value;
+        if (isNewDeal && state._lastWarnedUnreliableClientId !== Number(client.id)) {
+          state._lastWarnedUnreliableClientId = Number(client.id);
+          showToast(`⚠️ ВНИМАНИЕ! Клиент «${client.name}» отмечен как НЕНАДЕЖНЫЙ!`, 'error');
+        }
+      } else {
+        unreliableWarn.classList.add('hidden');
+      }
+    }
   } else if (!clientId) {
-    if (searchInput) searchInput.value = '';
+    state._lastWarnedUnreliableClientId = null;
+    if (searchInput) {
+      searchInput.value = '';
+      searchInput.classList.remove('text-rose-600', 'font-bold');
+    }
+    if (clientSelectEl) {
+      clientSelectEl.classList.remove('text-rose-600', 'font-bold', 'border-rose-400');
+    }
     if (clearBtn) clearBtn.classList.add('hidden');
     if (badge) badge.classList.add('hidden');
+    if (unreliableWarn) unreliableWarn.classList.add('hidden');
   }
 
   if (!state.equipment || state.equipment.length === 0) {
@@ -6363,12 +6502,14 @@ function openClientModal(clientId = null) {
   const bankNameEl = document.getElementById('client-bank-name');
   const bankAccEl = document.getElementById('client-bank-account');
   const posEl = document.getElementById('client-position');
+  const prioCatEl = document.getElementById('client-priority-category');
   const secContactEl = document.getElementById('client-secondary-contact');
   const contactsListEl = document.getElementById('client-contacts-list');
   if (innEl) innEl.value = '';
   if (bankNameEl) bankNameEl.value = '';
   if (bankAccEl) bankAccEl.value = '';
   if (posEl) posEl.value = '';
+  if (prioCatEl) prioCatEl.value = 'standard';
   if (secContactEl) secContactEl.value = '';
   if (contactsListEl) contactsListEl.innerHTML = '';
   syncClientContactsEmptyState();
@@ -6386,6 +6527,7 @@ function openClientModal(clientId = null) {
       document.getElementById('client-id').value = client.id;
       document.getElementById('client-name').value = client.name;
       if (posEl) posEl.value = client.position || '';
+      if (prioCatEl) prioCatEl.value = normalizeClientPriorityCategory(client.priority_category);
       if (secContactEl) secContactEl.value = client.secondary_contact || '';
       const existingContacts = getClientContactsList(client);
       existingContacts.forEach(ct => addClientContactRow(ct));
@@ -6414,6 +6556,7 @@ async function saveClient(e) {
   const payload = {
     name: document.getElementById('client-name').value.trim(),
     position: (document.getElementById('client-position')?.value || '').trim(),
+    priority_category: normalizeClientPriorityCategory(document.getElementById('client-priority-category')?.value || 'standard'),
     contacts,
     secondary_contact: secondarySummary,
     company: document.getElementById('client-company').value.trim(),
