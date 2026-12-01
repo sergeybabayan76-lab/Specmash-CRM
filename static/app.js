@@ -2457,6 +2457,85 @@ function parseDealTimestamp(dateStr) {
   return isNaN(t) ? 0 : t;
 }
 
+function getDealCompletedDateValue(deal) {
+  if (!deal) return '';
+  if (deal.completed_at) return String(deal.completed_at).trim();
+  const closedSet = new Set(['completed', 'paid', 'issued', 'closed', 'parts_paid', 'parts_shipped', 'sales_delivered', 'cancelled']);
+  if (closedSet.has(deal.stage) || deal.closing_outcome === 'failed') {
+    return String(deal.created_at || '').trim();
+  }
+  return '';
+}
+
+function extractDealYearMonthJS(dateStr) {
+  if (!dateStr) return { year: null, month: null };
+  const s = String(dateStr).trim();
+  const mIso = s.match(/^(\d{4})-(\d{2})/);
+  if (mIso) {
+    return { year: mIso[1], month: mIso[2] };
+  }
+  const mRu = s.match(/^(\d{2})\.(\d{2})\.(\d{4})/);
+  if (mRu) {
+    return { year: mRu[3], month: mRu[2] };
+  }
+  const dt = new Date(s);
+  if (!isNaN(dt.getTime())) {
+    return {
+      year: String(dt.getFullYear()),
+      month: String(dt.getMonth() + 1).padStart(2, '0')
+    };
+  }
+  return { year: null, month: null };
+}
+
+function matchesDealCompletedPeriod(deal, monthFilter, yearFilter) {
+  const mF = monthFilter || 'all';
+  const yF = yearFilter || 'all';
+  if (mF === 'all' && yF === 'all') return true;
+  const completedVal = getDealCompletedDateValue(deal);
+  if (!completedVal) return false;
+  const { year, month } = extractDealYearMonthJS(completedVal);
+  if (!year || !month) return false;
+  if (mF !== 'all' && month !== mF) return false;
+  if (yF !== 'all' && year !== yF) return false;
+  return true;
+}
+
+function updateDealsCompletedYearFilterOptions() {
+  const yearSelect = document.getElementById('deals-completed-year-filter');
+  if (!yearSelect) return;
+  const curVal = yearSelect.value || 'all';
+  const nowYear = new Date().getFullYear();
+  const yearsSet = new Set([nowYear, nowYear - 1, nowYear - 2]);
+  (state.deals || []).forEach(d => {
+    const cVal = getDealCompletedDateValue(d);
+    if (cVal) {
+      const { year } = extractDealYearMonthJS(cVal);
+      if (year && /^\d{4}$/.test(year)) yearsSet.add(parseInt(year, 10));
+    }
+  });
+  const sortedYears = Array.from(yearsSet).sort((a, b) => b - a);
+  yearSelect.innerHTML = '<option value="all">Все годы</option>' + sortedYears.map(y => `<option value="${y}">${y}</option>`).join('');
+  if (curVal === 'all' || sortedYears.includes(parseInt(curVal, 10))) {
+    yearSelect.value = curVal;
+  } else {
+    yearSelect.value = 'all';
+  }
+}
+
+function handleDealsCompletedPeriodChange() {
+  const monthVal = document.getElementById('deals-completed-month-filter')?.value || 'all';
+  const yearVal = document.getElementById('deals-completed-year-filter')?.value || 'all';
+  // If user filters by completion month/year while stage filter is hiding completed deals, switch stage filter to 'all'
+  if (monthVal !== 'all' || yearVal !== 'all') {
+    const stageSelect = document.getElementById('deals-stage-filter');
+    if (stageSelect && stageSelect.value === 'active_only') {
+      stageSelect.value = 'all';
+    }
+  }
+  renderDeals();
+}
+
 function getDealsSortOrder() {
   const select = document.getElementById('deals-sort-order');
   return (select && select.value) || state.dealsSortOrder || 'date_desc';
@@ -2482,6 +2561,19 @@ function syncDealsSortUI() {
       ind.className = 'text-slate-400 font-normal text-xs';
     }
   }
+  const compInd = document.getElementById('deals-completed-sort-indicator');
+  if (compInd) {
+    if (order === 'completed_desc') {
+      compInd.textContent = '↓';
+      compInd.className = 'text-blue-600 font-bold text-xs';
+    } else if (order === 'completed_asc') {
+      compInd.textContent = '↑';
+      compInd.className = 'text-blue-600 font-bold text-xs';
+    } else {
+      compInd.textContent = '⇅';
+      compInd.className = 'text-slate-400 font-normal text-xs';
+    }
+  }
 }
 
 function setDealsSortOrder(order) {
@@ -2500,12 +2592,34 @@ function toggleDealsCreatedSort(event) {
   setDealsSortOrder(next);
 }
 
+function toggleDealsCompletedSort(event) {
+  if (event) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  const current = getDealsSortOrder();
+  const next = current === 'completed_desc' ? 'completed_asc' : 'completed_desc';
+  setDealsSortOrder(next);
+}
+
 function sortDealsByOrder(dealsList) {
   if (!Array.isArray(dealsList)) return [];
   const order = getDealsSortOrder();
   return dealsList.slice().sort((a, b) => {
     if (order === 'date_asc') {
       const diff = parseDealTimestamp(a.created_at) - parseDealTimestamp(b.created_at);
+      return diff !== 0 ? diff : (Number(a.id || 0) - Number(b.id || 0));
+    }
+    if (order === 'completed_desc') {
+      const diff = parseDealTimestamp(getDealCompletedDateValue(b)) - parseDealTimestamp(getDealCompletedDateValue(a));
+      return diff !== 0 ? diff : (Number(b.id || 0) - Number(a.id || 0));
+    }
+    if (order === 'completed_asc') {
+      const aTs = parseDealTimestamp(getDealCompletedDateValue(a));
+      const bTs = parseDealTimestamp(getDealCompletedDateValue(b));
+      if (!aTs && bTs) return 1;
+      if (aTs && !bTs) return -1;
+      const diff = aTs - bTs;
       return diff !== 0 ? diff : (Number(a.id || 0) - Number(b.id || 0));
     }
     if (order === 'id_asc') {
@@ -2523,6 +2637,7 @@ function sortDealsByOrder(dealsList) {
 function renderDeals() {
   updateSidebarCounters();
   syncFailedArchiveButtonUI();
+  updateDealsCompletedYearFilterOptions();
   syncDealsSortUI();
 
   if (state.dealsViewMode === 'list') {
@@ -2543,6 +2658,8 @@ function renderKanban() {
 
   const stageFilter = document.getElementById('deals-stage-filter')?.value || 'active_only';
   const typeFilter = document.getElementById('deals-type-filter')?.value || 'all';
+  const completedMonthFilter = document.getElementById('deals-completed-month-filter')?.value || 'all';
+  const completedYearFilter = document.getElementById('deals-completed-year-filter')?.value || 'all';
 
   const filteredDeals = (state.deals || []).filter(d => {
     // Filter by department (Requirement #1, #9: СТО, Продажа з/ч, Отдел продаж)
@@ -2571,6 +2688,9 @@ function renderKanban() {
     if (typeFilter !== 'all') {
       if ((d.service_type || 'service') !== typeFilter) return false;
     }
+
+    // Filter by completion month & year
+    if (!matchesDealCompletedPeriod(d, completedMonthFilter, completedYearFilter)) return false;
 
     if (!filterText) return true;
     return (
@@ -2625,6 +2745,8 @@ function renderDealsList() {
   const filterText = (document.getElementById('kanban-filter')?.value || '').toLowerCase().trim();
   const stageFilter = document.getElementById('deals-stage-filter')?.value || 'active_only';
   const typeFilter = document.getElementById('deals-type-filter')?.value || 'all';
+  const completedMonthFilter = document.getElementById('deals-completed-month-filter')?.value || 'all';
+  const completedYearFilter = document.getElementById('deals-completed-year-filter')?.value || 'all';
   const isPartsDept = state.dealsDepartment === 'parts_sale';
   const isSalesDept = state.dealsDepartment === 'sales';
   const activeStages = getActiveStages();
@@ -2656,6 +2778,9 @@ function renderDealsList() {
     if (typeFilter !== 'all') {
       if ((d.service_type || 'service') !== typeFilter) return false;
     }
+
+    // Filter by completion month & year
+    if (!matchesDealCompletedPeriod(d, completedMonthFilter, completedYearFilter)) return false;
 
     if (!filterText) return true;
     return (
@@ -2857,8 +2982,11 @@ function renderDealsList() {
           ${formatResponsibleBadges(deal.responsible)}
         </td>
 
-        <td class="p-3.5 text-xs font-mono text-slate-500">
-          ${deal.deadline || '—'}
+        <td class="p-3.5 text-xs font-mono whitespace-nowrap ${isCompletedSuccess ? 'text-emerald-700 font-semibold' : (isFailed ? 'text-rose-600 font-semibold' : 'text-slate-500')}">
+          ${(() => {
+            const cDate = getDealCompletedDateValue(deal);
+            return cDate ? formatDate(cDate) : '<span class="text-slate-300">—</span>';
+          })()}
         </td>
 
         <!-- Requirement #4: Deal Registration Date in List view -->
@@ -3020,6 +3148,19 @@ async function executeDealStageUpdate(dealId, newStage, closingOutcome = null) {
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || data.message || 'Ошибка обновления стадии');
+    if (data && data.completed_at !== undefined) {
+      deal.completed_at = data.completed_at;
+      crmStore.saveItem('deals', deal);
+      renderDeals();
+    } else if (['ready', 'completed', 'cancelled', 'paid', 'issued'].includes(newStage)) {
+      deal.completed_at = new Date().toISOString();
+      crmStore.saveItem('deals', deal);
+      renderDeals();
+    } else if (newStage !== 'invoiced') {
+      deal.completed_at = null;
+      crmStore.saveItem('deals', deal);
+      renderDeals();
+    }
     if (closingOutcome === 'failed') {
       showToast(`Сделка #${dealId} завершена НЕ УДАЧНО и перемещена в Архив неудачных сделок`, 'warning');
     } else if (closingOutcome === 'success' && newStage === 'completed') {
@@ -5898,6 +6039,7 @@ async function saveDeal(e) {
       equipment_license_plate: eqPlate,
       bank_name: data.bank_name !== undefined ? data.bank_name : dealBankName,
       created_at: data.created_at || dealCreatedAt || new Date().toISOString(),
+      completed_at: data.completed_at !== undefined ? data.completed_at : null,
       _updated_at: Date.now()
     });
 

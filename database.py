@@ -2141,8 +2141,10 @@ def update_deal_stage(deal_id: int, stage: str, closing_outcome: Optional[str] =
     with get_database_client() as client:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         patch_payload: Dict[str, Any] = {"stage": stage}
-        if stage in ("ready", "completed"):
+        if stage in ("ready", "completed", "cancelled", "paid", "issued"):
             patch_payload["completed_at"] = now_str
+        elif stage not in ("invoiced",):
+            patch_payload["completed_at"] = None
         if closing_outcome in ("success", "failed"):
             existing_r = client.get("/deals", params={"id": f"eq.{deal_id}", "select": "description,title"})
             if existing_r.status_code == 200 and existing_r.json():
@@ -2239,8 +2241,10 @@ def update_deal(deal_id: int, deal_data: Dict[str, Any]) -> Dict[str, Any]:
             bank_name=new_bank_name,
         )
 
-        if stage in ("ready", "completed"):
+        if stage in ("ready", "completed", "cancelled", "paid", "issued"):
             completed_at = existing_completed_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        elif stage == "invoiced":
+            completed_at = existing_completed_at
         else:
             completed_at = None
 

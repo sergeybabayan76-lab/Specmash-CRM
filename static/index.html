@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.5.9">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.6.0">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.5.9</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.6.0</span>
         </p>
       </div>
 
@@ -848,10 +848,38 @@
               <option value="warranty">🛡️ Гарантия</option>
             </select>
 
-            <!-- Sort by Registration Date -->
-            <select id="deals-sort-order" onchange="setDealsSortOrder(this.value)" class="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-blue-500 font-medium cursor-pointer" title="Упорядочить список сделок по дате регистрации">
+            <!-- Filter by Deal Completion Month & Year -->
+            <div class="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs shadow-2xs" title="Фильтрация сделок по месяцу и году даты завершения">
+              <span class="text-slate-500 font-semibold whitespace-nowrap">Заверш.:</span>
+              <select id="deals-completed-month-filter" onchange="handleDealsCompletedPeriodChange()" class="bg-transparent text-xs font-semibold text-slate-800 outline-none cursor-pointer">
+                <option value="all" selected>Все месяцы</option>
+                <option value="01">Январь</option>
+                <option value="02">Февраль</option>
+                <option value="03">Март</option>
+                <option value="04">Апрель</option>
+                <option value="05">Май</option>
+                <option value="06">Июнь</option>
+                <option value="07">Июль</option>
+                <option value="08">Август</option>
+                <option value="09">Сентябрь</option>
+                <option value="10">Октябрь</option>
+                <option value="11">Ноябрь</option>
+                <option value="12">Декабрь</option>
+              </select>
+              <select id="deals-completed-year-filter" onchange="handleDealsCompletedPeriodChange()" class="bg-transparent border-l border-slate-200 pl-1.5 text-xs font-semibold text-slate-800 outline-none cursor-pointer font-mono">
+                <option value="all" selected>Все годы</option>
+                <option value="2026">2026</option>
+                <option value="2025">2025</option>
+                <option value="2024">2024</option>
+              </select>
+            </div>
+
+            <!-- Sort by Registration / Completion Date -->
+            <select id="deals-sort-order" onchange="setDealsSortOrder(this.value)" class="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-blue-500 font-medium cursor-pointer" title="Упорядочить список сделок">
               <option value="date_desc" selected>📅 По дате рег. (сначала новые ↓)</option>
               <option value="date_asc">📅 По дате рег. (сначала старые ↑)</option>
+              <option value="completed_desc">✅ По дате заверш. (сначала новые ↓)</option>
+              <option value="completed_asc">✅ По дате заверш. (сначала старые ↑)</option>
               <option value="id_desc">🔢 По номеру ID (убывание ↓)</option>
               <option value="id_asc">🔢 По номеру ID (возрастание ↑)</option>
             </select>
@@ -902,7 +930,13 @@
                   <th data-col-key="amount" id="deals-table-col-amount-header" class="p-3.5 text-right font-mono"><span>Сумма</span><span class="col-resizer" onmousedown="initDealsColumnResize(event, this)" title="Потяните для изменения ширины столбца"></span></th>
                   <th data-col-key="cost" id="deals-table-col-cost-header" class="p-3.5 text-right font-mono text-slate-500 col-deal-cost"><span>Сумма з/ч (AMD)</span><span class="col-resizer" onmousedown="initDealsColumnResize(event, this)" title="Потяните для изменения ширины столбца"></span></th>
                   <th data-col-key="responsible" class="p-3.5"><span>Ответственный</span><span class="col-resizer" onmousedown="initDealsColumnResize(event, this)" title="Потяните для изменения ширины столбца"></span></th>
-                  <th data-col-key="deadline" class="p-3.5"><span>Дедлайн</span><span class="col-resizer" onmousedown="initDealsColumnResize(event, this)" title="Потяните для изменения ширины столбца"></span></th>
+                  <th data-col-key="completed" id="deals-table-col-completed-header" class="p-3.5 whitespace-nowrap select-none">
+                    <button type="button" onclick="toggleDealsCompletedSort(event)" class="inline-flex items-center gap-1 uppercase font-semibold tracking-wider text-slate-600 hover:text-blue-600 transition-colors cursor-pointer" title="Нажмите, чтобы упорядочить по дате завершения сделки">
+                      <span>Дата завершения</span>
+                      <span id="deals-completed-sort-indicator" class="text-slate-400 font-normal text-xs">⇅</span>
+                    </button>
+                    <span class="col-resizer" onmousedown="initDealsColumnResize(event, this)" title="Потяните для изменения ширины столбца"></span>
+                  </th>
                   <th data-col-key="created" id="deals-table-col-created-header" class="p-3.5 whitespace-nowrap select-none">
                     <button type="button" onclick="toggleDealsCreatedSort(event)" class="inline-flex items-center gap-1 uppercase font-semibold tracking-wider text-slate-600 hover:text-blue-600 transition-colors cursor-pointer" title="Нажмите, чтобы упорядочить по дате регистрации">
                       <span>Дата регистрации</span>
@@ -3302,9 +3336,9 @@
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.5.9"></script>
+  <script src="/static/app/core/router.js?v=1.2.6.0"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
   <script src="/static/app/pages/index.js?v=1.0.0"></script>
-  <script src="/static/app.js?v=1.2.5.9"></script>
+  <script src="/static/app.js?v=1.2.6.0"></script>
 </body>
 </html>
