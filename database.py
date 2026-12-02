@@ -823,21 +823,34 @@ def list_clients(q: Optional[str] = None) -> List[Dict[str, Any]]:
         dl_r = client.get("/deals", params={"select": "*"})
         all_deals = dl_r.json() if dl_r.status_code == 200 else []
         deals_by_client: Dict[int, List[Dict[str, Any]]] = {}
+        deals_by_equipment: Dict[int, List[Dict[str, Any]]] = {}
         for d in all_deals:
-            cid = d.get("client_id")
-            if cid is not None:
-                deals_by_client.setdefault(int(cid), []).append(d)
+            dcid = d.get("client_id")
+            if dcid is not None:
+                deals_by_client.setdefault(int(dcid), []).append(d)
+            deid = d.get("equipment_id")
+            if deid is not None:
+                deals_by_equipment.setdefault(int(deid), []).append(d)
 
-        closed_stages = {"completed", "ready", "paid", "issued", "parts_paid", "parts_shipped", "sales_delivered"}
+        closed_stages = {
+            "completed", "ready", "invoiced", "paid", "issued", "closed",
+            "parts_paid", "parts_shipped", "sales_delivered"
+        }
         clients = []
         for c in r.json():
             cid = int(c["id"]) if c.get("id") is not None else 0
             client_eq_list = list(eq_by_client.get(cid, []))
             seen_eq_ids = {int(e["id"]) for e in client_eq_list if e.get("id") is not None}
 
-            client_deals = deals_by_client.get(cid, [])
-            total_rev = 0.0
-            for d in client_deals:
+            # Gather all unique deals linked directly to the client OR to any machine attached to the client
+            client_deals: List[Dict[str, Any]] = []
+            seen_deal_ids = set()
+
+            for d in deals_by_client.get(cid, []):
+                did = d.get("id")
+                if did is not None:
+                    seen_deal_ids.add(int(did))
+                client_deals.append(d)
                 # Also include STO equipment linked to this client through deals if not already in client_eq_list
                 deq_id = d.get("equipment_id")
                 if deq_id is not None and int(deq_id) in eq_by_id and int(deq_id) not in seen_eq_ids:
@@ -853,10 +866,32 @@ def list_clients(q: Optional[str] = None) -> List[Dict[str, Any]]:
                         "status": eq_obj.get("status") or "Исправна",
                         "operating_hours": eq_obj.get("operating_hours") or "",
                     })
+
+            for eq_id in list(seen_eq_ids):
+                for d in deals_by_equipment.get(eq_id, []):
+                    did = d.get("id")
+                    if did is not None and int(did) in seen_deal_ids:
+                        continue
+                    if did is not None:
+                        seen_deal_ids.add(int(did))
+                    client_deals.append(d)
+
+            total_rev = 0.0
+            rev_by_currency: Dict[str, float] = {"AMD": 0.0, "USD": 0.0, "EUR": 0.0}
+            successful_deals_count = 0
+            for d in client_deals:
                 raw_desc = d.get("description") or ""
                 _, _, _, outcome = parse_deal_description(raw_desc, d.get("title") or "")
-                if d.get("stage") in closed_stages and outcome != "failed":
-                    total_rev += _to_float(d.get("amount"), 0.0)
+                stage_norm = str(d.get("stage") or "").strip().lower()
+                if stage_norm in closed_stages and outcome != "failed" and stage_norm != "cancelled":
+                    amt = _to_float(d.get("amount"), 0.0)
+                    sales_extra = extract_deal_sales_extra(raw_desc)
+                    curr = (sales_extra.get("currency") or "AMD").upper()
+                    if curr not in rev_by_currency:
+                        curr = "AMD"
+                    total_rev += amt
+                    rev_by_currency[curr] += amt
+                    successful_deals_count += 1
 
             item = dict(c)
             item.pop("equipment", None)
@@ -875,7 +910,9 @@ def list_clients(q: Optional[str] = None) -> List[Dict[str, Any]]:
             item["equipment_count"] = len(client_eq_list)
             item["equipment_list"] = client_eq_list
             item["deals_count"] = len(client_deals)
+            item["successful_deals_count"] = successful_deals_count
             item["total_revenue"] = round(total_rev, 2)
+            item["revenue_by_currency"] = {k: round(v, 2) for k, v in rev_by_currency.items()}
             clients.append(item)
         return clients
 
@@ -952,33 +989,70 @@ def get_crm_client(client_id: int) -> Dict[str, Any]:
         seen_eq_ids = {int(e["id"]) for e in client_eq if e.get("id") is not None}
 
         dl_r = client.get("/deals", params={"client_id": f"eq.{client_id}", "select": "*,equipment(*)", "order": "id.desc"})
+        raw_client_deals = list(dl_r.json() if dl_r.status_code == 200 else [])
+        seen_deal_ids = {int(d["id"]) for d in raw_client_deals if d.get("id") is not None}
+
+        for d in raw_client_deals:
+            eq = d.get("equipment") or {}
+            if eq and eq.get("id") is not None and int(eq["id"]) not in seen_eq_ids:
+                seen_eq_ids.add(int(eq["id"]))
+                client_eq.append(eq)
+
+        # Also include deals linked to any machine attached to this client
+        for eq_id in list(seen_eq_ids):
+            eq_dl_r = client.get("/deals", params={"equipment_id": f"eq.{eq_id}", "select": "*,equipment(*)", "order": "id.desc"})
+            if eq_dl_r.status_code == 200:
+                for d in eq_dl_r.json() or []:
+                    did = d.get("id")
+                    if did is not None and int(did) in seen_deal_ids:
+                        continue
+                    if did is not None:
+                        seen_deal_ids.add(int(did))
+                    raw_client_deals.append(d)
+
+        raw_client_deals.sort(key=lambda x: int(x.get("id") or 0), reverse=True)
+
+        closed_stages = {
+            "completed", "ready", "invoiced", "paid", "issued", "closed",
+            "parts_paid", "parts_shipped", "sales_delivered"
+        }
         deals = []
-        if dl_r.status_code == 200:
-            for d in dl_r.json():
-                eq = d.get("equipment") or {}
-                if eq and eq.get("id") is not None and int(eq["id"]) not in seen_eq_ids:
-                    seen_eq_ids.add(int(eq["id"]))
-                    client_eq.append(eq)
-                raw_desc = d.get("description") or ""
-                clean_d_desc, dtype, stype, outcome = parse_deal_description(raw_desc, d.get("title") or "")
-                _, s_eq_name = extract_deal_sales_equipment(raw_desc)
-                sales_extra = extract_deal_sales_extra(raw_desc)
-                summary_name = format_sales_items_summary(sales_extra["sales_items"], s_eq_name)
-                d["description"] = clean_d_desc
-                d["deal_type"] = dtype
-                d["service_type"] = stype
-                d["closing_outcome"] = outcome
-                d["currency"] = sales_extra["currency"]
-                d["bank_name"] = sales_extra["bank_name"]
-                d["equipment_name"] = summary_name if (dtype == "sales" and summary_name) else eq.get("name", "")
-                d.pop("equipment", None)
-                deals.append(d)
+        total_rev = 0.0
+        rev_by_currency: Dict[str, float] = {"AMD": 0.0, "USD": 0.0, "EUR": 0.0}
+        for d in raw_client_deals:
+            eq = d.get("equipment") or {}
+            raw_desc = d.get("description") or ""
+            clean_d_desc, dtype, stype, outcome = parse_deal_description(raw_desc, d.get("title") or "")
+            _, s_eq_name = extract_deal_sales_equipment(raw_desc)
+            sales_extra = extract_deal_sales_extra(raw_desc)
+            summary_name = format_sales_items_summary(sales_extra["sales_items"], s_eq_name)
+            d["description"] = clean_d_desc
+            d["deal_type"] = dtype
+            d["service_type"] = stype
+            d["closing_outcome"] = outcome
+            d["currency"] = sales_extra["currency"]
+            d["bank_name"] = sales_extra["bank_name"]
+            d["equipment_name"] = summary_name if (dtype == "sales" and summary_name) else eq.get("name", "")
+            d.pop("equipment", None)
+            deals.append(d)
+
+            stage_norm = str(d.get("stage") or "").strip().lower()
+            if stage_norm in closed_stages and outcome != "failed" and stage_norm != "cancelled":
+                amt = _to_float(d.get("amount"), 0.0)
+                curr = (sales_extra.get("currency") or "AMD").upper()
+                if curr not in rev_by_currency:
+                    curr = "AMD"
+                total_rev += amt
+                rev_by_currency[curr] += amt
+
         for eq_item in client_eq:
             clean_eq_notes, eq_plate = parse_equipment_notes(eq_item.get("notes") or "")
             eq_item["notes"] = clean_eq_notes
             eq_item["license_plate"] = eq_plate
         c["equipment"] = client_eq
         c["deals"] = deals
+        c["total_revenue"] = round(total_rev, 2)
+        c["revenue_by_currency"] = {k: round(v, 2) for k, v in rev_by_currency.items()}
 
         tsk_r = client.get("/tasks", params={"client_id": f"eq.{client_id}", "order": "due_date.asc"})
         c["tasks"] = tsk_r.json() if tsk_r.status_code == 200 else []
@@ -3370,7 +3444,7 @@ def get_top_sold_parts(limit: int = 10, year: Optional[str] = None, month: Optio
         allowed_deal_ids: Optional[set] = None
         if filter_year is not None or filter_month is not None:
             deals_r = client.get("/deals", params={"select": "id,stage,created_at,completed_at"})
-            closed_stages = ("completed", "ready", "paid", "issued", "parts_paid", "parts_shipped", "sales_delivered")
+            closed_stages = ("completed", "ready", "invoiced", "paid", "issued", "closed", "parts_paid", "parts_shipped", "sales_delivered")
             allowed_deal_ids = set()
             if deals_r.status_code == 200:
                 for d in deals_r.json() or []:

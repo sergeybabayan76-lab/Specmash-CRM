@@ -3171,6 +3171,7 @@ async function executeDealStageUpdate(dealId, newStage, closingOutcome = null) {
       showToast(`Сделка #${dealId}: стадия изменена на «${stageName}»`, 'info');
     }
     loadDashboard();
+    if (canUserAccessTab('clients')) loadClients();
   } catch (err) {
     console.warn('Deal stage update warning:', err);
     loadDashboard();
@@ -3603,7 +3604,9 @@ function renderClientsTable() {
         ${c.deals_count || 0} нарядов
       </td>
       <td class="p-3.5 text-xs font-mono font-bold text-emerald-600">
-        ${formatMoney(c.total_revenue || 0)}
+        ${(c.revenue_by_currency && (Number(c.revenue_by_currency.USD || 0) > 0 || Number(c.revenue_by_currency.EUR || 0) > 0))
+          ? formatMultiCurrencyBreakdown(c.revenue_by_currency)
+          : formatMoney(c.total_revenue || 0)}
       </td>
       <td class="p-3.5 text-right space-x-1">
         <button onclick="viewClientDetails(${c.id})" class="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded" title="Просмотр">
@@ -3773,7 +3776,7 @@ async function viewClientDetails(clientId) {
             <div class="text-[11px] text-slate-400">${d.equipment_name || 'Техника'} • ${formatDate(d.created_at)}</div>
           </div>
           <div class="text-right">
-            <div class="font-bold font-mono text-blue-600">${formatMoney(d.amount)}</div>
+            <div class="font-bold font-mono text-blue-600">${formatMoney(d.amount, d.currency || 'AMD')}</div>
             <span class="text-[10px] text-slate-500">${d.stage}</span>
           </div>
         </div>
@@ -6048,6 +6051,7 @@ async function saveDeal(e) {
     closeModal('modal-deal');
     await loadDeals();
     loadDashboard();
+    if (canUserAccessTab('clients')) loadClients();
   } catch (err) {
     showToast(err.message, 'error');
   }
