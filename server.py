@@ -1056,16 +1056,41 @@ def generate_table_xlsx(table: str) -> bytes:
             ])
     elif table == 'deals':
         ws.title = 'Заказ-наряды и продажи'
-        headers = ['ID', 'Тип сделки', 'Тема наряда / Заказ', 'Клиент / Заказчик', 'Техника заказчика', 'VIN номер', 'Стадия воронки', 'Приоритет', 'Ответственный', 'Сумма (AMD)', 'Себестоимость (AMD)', 'Прибыль (AMD)', 'Срок (Дедлайн)', 'Дата создания', 'Дата завершения']
+        headers = [
+            'ID', 'Тип сделки', 'Тема наряда / Заказ', 'Клиент / Заказчик', 'Техника заказчика', 'VIN номер',
+            'Стадия воронки', 'Приоритет', 'Ответственный', 'Кол-во отв.',
+            'Сумма (AMD)', 'Доля выручки на 1 отв. (AMD)', 'Себестоимость (AMD)',
+            'Прибыль (AMD)', 'Доля прибыли на 1 отв. (AMD)',
+            'Срок (Дедлайн)', 'Дата создания', 'Дата завершения'
+        ]
         for d in database.list_deals():
             stage_ru = STAGE_LABELS.get(d.get('stage'), d.get('stage', ''))
             amt = float(d.get('amount') or 0.0)
             cst = float(d.get('cost') or 0.0)
-            type_ru = "Продажа запчастей" if d.get('deal_type') == 'parts_sale' else "Заказ-наряд СТО"
+            profit = amt - cst
+            resp_raw = str(d.get('responsible') or '').strip()
+            resp_unique = []
+            seen_resp = set()
+            for r_item in resp_raw.split(','):
+                r_clean = r_item.strip()
+                if r_clean and r_clean.lower() not in seen_resp:
+                    seen_resp.add(r_clean.lower())
+                    resp_unique.append(r_clean)
+            resp_count = max(len(resp_unique), 1)
+            amt_share = round(amt / resp_count, 2)
+            profit_share = round(profit / resp_count, 2)
+            dtype = d.get('deal_type')
+            if dtype == 'parts_sale':
+                type_ru = "Продажа запчастей"
+            elif dtype == 'sales':
+                type_ru = "Отдел продаж спецтехники"
+            else:
+                type_ru = "Заказ-наряд СТО"
             rows_data.append([
                 d.get('id'), type_ru, d.get('title', ''), d.get('client_name', ''), d.get('equipment_name', ''),
-                d.get('equipment_vin', ''), stage_ru, d.get('priority', 'normal'), d.get('responsible', ''),
-                amt, cst, amt - cst, d.get('deadline') or '', d.get('created_at', ''), d.get('completed_at') or ''
+                d.get('equipment_vin', ''), stage_ru, d.get('priority', 'normal'), resp_raw, len(resp_unique) or 1,
+                amt, amt_share, cst, profit, profit_share,
+                d.get('deadline') or '', d.get('created_at', ''), d.get('completed_at') or ''
             ])
     elif table == 'users':
         ws.title = 'Сотрудники СТО'
@@ -1109,6 +1134,41 @@ def generate_table_xlsx(table: str) -> bytes:
         max_len = max(len(str(cell.value or '')) for cell in col)
         col_letter = get_column_letter(col[0].column)
         ws.column_dimensions[col_letter].width = min(max(max_len + 4, 12), 45)
+
+    # Second worksheet with per-employee financial summary (with equal revenue/cost split among multiple responsibles)
+    if table == 'deals':
+        ws_emp = wb.create_sheet(title='Выручка по сотрудникам')
+        emp_headers = [
+            'Сотрудник', 'Закрыто нарядов / сделок', 'В работе',
+            'Выручка (с учетом деления, AMD)', 'Себестоимость (AMD)',
+            'Чистая прибыль (AMD)', 'Средний чек (AMD)'
+        ]
+        ws_emp.append(emp_headers)
+        ws_emp.row_dimensions[1].height = 28
+        for cell in ws_emp[1]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = header_align
+            cell.border = thin_border
+        metrics = database.get_dashboard_metrics()
+        for idx_emp, emp in enumerate(metrics.get('mechanics_revenue', []), 2):
+            ws_emp.append([
+                emp.get('name', ''),
+                emp.get('completed_deals_count', 0),
+                emp.get('active_deals_count', 0),
+                float(emp.get('total_revenue') or 0.0),
+                float(emp.get('total_cost') or 0.0),
+                float(emp.get('net_profit') or 0.0),
+                float(emp.get('avg_deal') or 0.0),
+            ])
+            ws_emp.row_dimensions[idx_emp].height = 20
+            for cell in ws_emp[idx_emp]:
+                cell.border = thin_border
+                cell.alignment = Alignment(vertical='center')
+        for col in ws_emp.columns:
+            max_len = max(len(str(cell.value or '')) for cell in col)
+            col_letter = get_column_letter(col[0].column)
+            ws_emp.column_dimensions[col_letter].width = min(max(max_len + 4, 14), 45)
 
     buf = io.BytesIO()
     wb.save(buf)

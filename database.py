@@ -2778,7 +2778,7 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
         }
     with get_database_client() as client:
         all_deals = client.get("/deals", params={"select": "*,clients(name,company,notes),equipment(name)", "order": "id.desc"}).json() or []
-        closed_stages = ("completed", "ready", "invoiced", "paid", "issued", "parts_paid", "parts_shipped", "sales_delivered")
+        closed_stages = ("completed", "ready", "invoiced", "paid", "issued", "closed", "parts_paid", "parts_shipped", "sales_delivered")
 
         years_set = {datetime.now().year, datetime.now().year - 1, datetime.now().year - 2}
         for d in all_deals:
@@ -3166,22 +3166,27 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
         monthly_data = list(monthly_map.values())
         sales_monthly_data = list(sales_monthly_map.values())
 
-        # Employees Revenue & Efficiency Breakdown (supports multiple comma-separated responsible employees)
+        # Employees Revenue & Efficiency Breakdown
+        # Splits revenue and cost equally among all responsible employees when multiple are assigned to a deal
         mechanics_map: Dict[str, Dict[str, Any]] = {}
+        all_users_lookup: Dict[str, Dict[str, Any]] = {}
         for u in users:
+            uid = str(u.get("id"))
+            u_entry = {
+                "user_id": u.get("id"),
+                "name": u.get("full_name") or u.get("username"),
+                "username": u.get("username") or "",
+                "completed_deals_count": 0,
+                "completed_deals_share": 0.0,
+                "active_deals_count": 0,
+                "total_revenue": 0.0,
+                "total_cost": 0.0,
+                "net_profit": 0.0,
+                "avg_deal": 0.0
+            }
+            all_users_lookup[uid] = u_entry
             if u.get("role") in ("mechanic", "sales_manager", "manager", "moderator"):
-                uid = str(u.get("id"))
-                mechanics_map[uid] = {
-                    "user_id": u.get("id"),
-                    "name": u.get("full_name") or u.get("username"),
-                    "username": u.get("username") or "",
-                    "completed_deals_count": 0,
-                    "active_deals_count": 0,
-                    "total_revenue": 0.0,
-                    "total_cost": 0.0,
-                    "net_profit": 0.0,
-                    "avg_deal": 0.0
-                }
+                mechanics_map[uid] = dict(u_entry)
 
         for d in deals:
             resp_raw = (d.get("responsible") or "").strip()
@@ -3189,28 +3194,54 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
                 continue
 
             resp_list = [r.strip() for r in resp_raw.split(",") if r.strip()]
+            if not resp_list:
+                continue
+
             d_amt = _to_float(d.get("amount"), 0.0)
             d_cost = _to_float(d.get("cost"), 0.0)
+            matched_keys: List[str] = []
             seen_keys = set()
 
             for resp in resp_list:
                 matched_key = None
                 resp_lower = resp.lower()
+                # 1. Exact match against registered users / mechanics_map first
                 for mid, mdata in mechanics_map.items():
-                    m_name = mdata["name"].lower()
-                    m_user = mdata["username"].lower()
-                    if resp_lower == m_name or resp_lower == m_user or resp_lower in m_name or m_name in resp_lower:
+                    if resp_lower == mdata["name"].lower() or (mdata["username"] and resp_lower == mdata["username"].lower()):
                         matched_key = mid
                         break
+                if not matched_key:
+                    for uid, udata in all_users_lookup.items():
+                        if resp_lower == udata["name"].lower() or (udata["username"] and resp_lower == udata["username"].lower()):
+                            if uid not in mechanics_map:
+                                mechanics_map[uid] = dict(udata)
+                            matched_key = uid
+                            break
+                # 2. Substring fallback match
+                if not matched_key:
+                    for mid, mdata in mechanics_map.items():
+                        m_name = mdata["name"].lower()
+                        if resp_lower in m_name or m_name in resp_lower:
+                            matched_key = mid
+                            break
+                if not matched_key:
+                    for uid, udata in all_users_lookup.items():
+                        u_name = udata["name"].lower()
+                        if resp_lower in u_name or u_name in resp_lower:
+                            if uid not in mechanics_map:
+                                mechanics_map[uid] = dict(udata)
+                            matched_key = uid
+                            break
 
                 if not matched_key:
-                    matched_key = f"resp_{resp}"
+                    matched_key = f"resp_{resp_lower}"
                     if matched_key not in mechanics_map:
                         mechanics_map[matched_key] = {
                             "user_id": None,
                             "name": resp,
                             "username": resp,
                             "completed_deals_count": 0,
+                            "completed_deals_share": 0.0,
                             "active_deals_count": 0,
                             "total_revenue": 0.0,
                             "total_cost": 0.0,
@@ -3218,16 +3249,27 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
                             "avg_deal": 0.0
                         }
 
-                if matched_key in seen_keys:
-                    continue
-                seen_keys.add(matched_key)
+                if matched_key not in seen_keys:
+                    seen_keys.add(matched_key)
+                    matched_keys.append(matched_key)
 
-                entry = mechanics_map[matched_key]
-                if d.get("stage") in closed_stages:
+            share_count = len(matched_keys)
+            if share_count == 0:
+                continue
+
+            share_amt = d_amt / share_count
+            share_cost = d_cost / share_count
+            stage_norm = str(d.get("stage") or "").strip().lower()
+            is_failed = (d.get("closing_outcome") == "failed" or stage_norm == "cancelled")
+
+            for mkey in matched_keys:
+                entry = mechanics_map[mkey]
+                if stage_norm in closed_stages and not is_failed:
                     entry["completed_deals_count"] += 1
-                    entry["total_revenue"] += d_amt
-                    entry["total_cost"] += d_cost
-                elif d.get("stage") not in closed_stages and d.get("stage") != "cancelled":
+                    entry["completed_deals_share"] += (1.0 / share_count)
+                    entry["total_revenue"] += share_amt
+                    entry["total_cost"] += share_cost
+                elif stage_norm not in closed_stages and not is_failed:
                     entry["active_deals_count"] += 1
 
         mechanics_revenue = list(mechanics_map.values())
@@ -3235,6 +3277,7 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
             m["net_profit"] = round(m["total_revenue"] - m["total_cost"], 2)
             m["total_revenue"] = round(m["total_revenue"], 2)
             m["total_cost"] = round(m["total_cost"], 2)
+            m["completed_deals_share"] = round(m.get("completed_deals_share", 0.0), 2)
             m["avg_deal"] = round(m["total_revenue"] / m["completed_deals_count"], 2) if m["completed_deals_count"] > 0 else 0.0
 
         mechanics_revenue.sort(key=lambda x: (x["total_revenue"], x["completed_deals_count"]), reverse=True)
