@@ -219,6 +219,11 @@ class ClientCreate(BaseModel):
     secondary_contact: Optional[str] = ""
     contacts: Optional[List[Dict[str, Any]]] = None
 
+class ClientMergeRequest(BaseModel):
+    source_client_id: int
+    target_client_id: int
+    merged_data: Optional[Dict[str, Any]] = None
+
 class EquipmentCreate(BaseModel):
     client_id: Optional[int] = None
     name: str
@@ -619,6 +624,17 @@ def list_clients(q: Optional[str] = None):
 @app.post("/api/clients")
 def create_client(client: ClientCreate):
     return database.create_client(client.model_dump())
+
+@app.post("/api/clients/merge")
+def merge_clients_endpoint(req: ClientMergeRequest):
+    try:
+        return database.merge_clients(req.source_client_id, req.target_client_id, req.merged_data)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/clients/{client_id}")
 def get_client(client_id: int):

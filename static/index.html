@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.6.2">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.6.3">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.6.2</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.6.3</span>
         </p>
       </div>
 
@@ -2533,9 +2533,11 @@
           </div>
           <div id="client-contacts-empty" class="text-[11px] text-slate-400">Нажмите «+ Добавить контакт», чтобы указать дополнительных контактных лиц с именем, фамилией и должностью</div>
         </div>
-        <div>
+        <div class="relative" id="client-company-autocomplete-wrapper">
           <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Компания / Юрлицо</label>
-          <input type="text" id="client-company" placeholder="ООО «АвтоДорСтрой»" oninput="checkClientDuplicate()" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500">
+          <input type="text" id="client-company" autocomplete="off" placeholder="ООО «АвтоДорСтрой» (начните ввод для поиска совпадений...)" oninput="handleClientCompanyInput(this.value)" onfocus="handleClientCompanyInput(this.value)" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500">
+          <!-- Autocomplete suggestions dropdown for matching companies -->
+          <div id="client-company-suggestions" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-amber-300 rounded-xl shadow-2xl z-50 max-h-60 overflow-y-auto divide-y divide-slate-100"></div>
         </div>
         <div class="grid grid-cols-2 gap-4">
           <div>
@@ -3331,14 +3333,60 @@
     </div>
   </div>
 
+  <!-- Modal: Duplicate Client Merge Confirmation -->
+  <div id="modal-client-duplicate-merge" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[60] hidden flex items-center justify-center p-4 modal-overlay overflow-y-auto">
+    <div class="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-amber-200 modal-box space-y-4 my-auto">
+      <div class="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
+        <div class="flex items-center gap-2.5">
+          <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+            <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="font-bold text-slate-900 text-base">Найдено совпадение клиента!</h3>
+            <p class="text-xs text-slate-500">Обнаружен существующий клиент с похожим названием компании или ИНН</p>
+          </div>
+        </div>
+        <button type="button" onclick="closeModal('modal-client-duplicate-merge')" class="text-slate-400 hover:text-slate-600"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+
+      <div id="dup-merge-candidates-list" class="space-y-2 max-h-60 overflow-y-auto">
+        <!-- Populated dynamically with matched clients -->
+      </div>
+
+      <div id="dup-merge-diff-preview" class="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-blue-950 space-y-1">
+        <!-- Preview of new data that will be appended -->
+      </div>
+
+      <div class="flex flex-col gap-2 pt-2 border-t border-slate-100">
+        <button type="button" id="btn-confirm-merge-client" onclick="confirmMergeClientFromModal()" class="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-md transition-colors">
+          <i data-lucide="git-merge" class="w-4 h-4"></i>
+          <span>Объединить и добавить новую информацию к выбранному клиенту</span>
+        </button>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button type="button" onclick="openSelectedDuplicateClientFromModal()" class="py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors">
+            <i data-lucide="edit-3" class="w-3.5 h-3.5 text-blue-600"></i>
+            <span>Открыть старую карточку</span>
+          </button>
+          <button type="button" onclick="forceCreateNewClientIgnoringDuplicate()" class="py-2 px-3 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors">
+            <i data-lucide="user-plus" class="w-3.5 h-3.5 text-amber-700"></i>
+            <span>Создать отдельно (новый)</span>
+          </button>
+        </div>
+        <button type="button" onclick="closeModal('modal-client-duplicate-merge')" class="w-full py-1.5 text-xs text-slate-500 hover:text-slate-700 font-medium">
+          Вернуться к редактированию формы
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div id="toast-container"></div>
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.6.2"></script>
+  <script src="/static/app/core/router.js?v=1.2.6.3"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
   <script src="/static/app/pages/index.js?v=1.0.0"></script>
-  <script src="/static/app.js?v=1.2.6.2"></script>
+  <script src="/static/app.js?v=1.2.6.3"></script>
 </body>
 </html>

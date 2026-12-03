@@ -6529,65 +6529,489 @@ async function deleteDeal() {
   }
 }
 
-// CLIENT DUPLICATE DETECTION (Requirement #6)
+// CLIENT DUPLICATE DETECTION, COMPANY AUTOCOMPLETE & MERGE
+function normalizeCompanyNameJS(str) {
+  if (!str) return '';
+  let s = String(str).toLowerCase()
+    .replace(/[«»"'`„“().,;:!?/\\\-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const legalWords = ['ооо', 'зао', 'оао', 'ао', 'пао', 'ип', 'чп', 'сп', 'тоо', 'llc', 'ltd', 'inc', 'cjsc', 'ojsc', 'corp', 'սպը', 'փբը', 'աբը', 'աձ'];
+  const tokens = s.split(' ').filter(t => t && !legalWords.includes(t));
+  return tokens.length > 0 ? tokens.join(' ') : s;
+}
+
+function normalizeInnJS(str) {
+  return String(str || '').replace(/[\s\-_]+/g, '').trim().toLowerCase();
+}
+
+function getClientFormPayloadSnapshot() {
+  const contacts = collectClientContactsFromForm();
+  return {
+    name: (document.getElementById('client-name')?.value || '').trim(),
+    position: (document.getElementById('client-position')?.value || '').trim(),
+    priority_category: normalizeClientPriorityCategory(document.getElementById('client-priority-category')?.value || 'standard'),
+    contacts,
+    secondary_contact: formatClientContactsSummaryJS(contacts),
+    company: (document.getElementById('client-company')?.value || '').trim(),
+    phone: (document.getElementById('client-phone')?.value || '').trim(),
+    email: (document.getElementById('client-email')?.value || '').trim(),
+    address: (document.getElementById('client-address')?.value || '').trim(),
+    notes: (document.getElementById('client-notes')?.value || '').trim(),
+    inn: (document.getElementById('client-inn')?.value || '').trim(),
+    bank_name: (document.getElementById('client-bank-name')?.value || '').trim(),
+    bank_account: (document.getElementById('client-bank-account')?.value || '').trim(),
+  };
+}
+
+function findClientDuplicates(formData, excludeClientId = null) {
+  const name = (formData.name || '').trim().toLowerCase();
+  const companyRaw = (formData.company || '').trim().toLowerCase();
+  const companyNorm = normalizeCompanyNameJS(formData.company || '');
+  const phone = String(formData.phone || '').replace(/\D/g, '');
+  const inn = normalizeInnJS(formData.inn || '');
+
+  if (name.length < 3 && companyRaw.length < 2 && phone.length < 5 && inn.length < 4) {
+    return [];
+  }
+
+  const results = [];
+  (state.clients || []).forEach(c => {
+    if (excludeClientId && Number(c.id) === Number(excludeClientId)) return;
+    const reasons = [];
+    let isCompanyOrInn = false;
+
+    // 1. INN match
+    if (inn.length >= 4 && c.inn) {
+      const cInn = normalizeInnJS(c.inn);
+      if (cInn && cInn === inn) {
+        reasons.push('ИНН');
+        isCompanyOrInn = true;
+      }
+    }
+
+    // 2. Company / Legal entity match
+    if (companyRaw.length >= 2 && c.company) {
+      const cCompRaw = String(c.company || '').trim().toLowerCase();
+      const cCompNorm = normalizeCompanyNameJS(c.company || '');
+      const exactRaw = cCompRaw === companyRaw;
+      const exactNorm = companyNorm.length >= 2 && cCompNorm && cCompNorm === companyNorm;
+      const partialNorm = companyNorm.length >= 3 && cCompNorm && cCompNorm.length >= 3 && (cCompNorm.includes(companyNorm) || companyNorm.includes(cCompNorm));
+      if (exactRaw || exactNorm || partialNorm) {
+        reasons.push('Компания / Юрлицо');
+        isCompanyOrInn = true;
+      }
+    }
+
+    // 3. Phone match
+    if (phone.length >= 6 && c.phone) {
+      const cPhone = String(c.phone || '').replace(/\D/g, '');
+      if (cPhone && (cPhone.includes(phone) || phone.includes(cPhone))) {
+        reasons.push('Телефон');
+      }
+    }
+
+    // 4. Exact Name match
+    if (name.length >= 4 && c.name) {
+      if (c.name.trim().toLowerCase() === name) {
+        reasons.push('ФИО');
+      }
+    }
+
+    if (reasons.length > 0) {
+      results.push({ client: c, reasons, isCompanyOrInn });
+    }
+  });
+
+  // Sort Company/INN matches first
+  results.sort((a, b) => (b.isCompanyOrInn ? 1 : 0) - (a.isCompanyOrInn ? 1 : 0));
+  return results;
+}
+
+function handleClientCompanyInput(query) {
+  checkClientDuplicate();
+  const dropdown = document.getElementById('client-company-suggestions');
+  if (!dropdown) return;
+
+  const currentClientId = document.getElementById('client-id')?.value || null;
+  const raw = String(query || '').trim();
+  const rawLow = raw.toLowerCase();
+  const norm = normalizeCompanyNameJS(raw);
+
+  if (raw.length < 2) {
+    dropdown.classList.add('hidden');
+    dropdown.innerHTML = '';
+    return;
+  }
+
+  const matches = (state.clients || []).filter(c => {
+    if (currentClientId && Number(c.id) === Number(currentClientId)) return false;
+    const cComp = String(c.company || '').trim();
+    if (!cComp) return false;
+    const cLow = cComp.toLowerCase();
+    const cNorm = normalizeCompanyNameJS(cComp);
+    return cLow.includes(rawLow) || (norm.length >= 2 && cNorm && (cNorm.includes(norm) || norm.includes(cNorm)));
+  }).slice(0, 10);
+
+  if (matches.length === 0) {
+    dropdown.classList.add('hidden');
+    dropdown.innerHTML = '';
+    return;
+  }
+
+  dropdown.innerHTML = `
+    <div class="px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] font-bold text-amber-900 flex items-center justify-between">
+      <span>🏢 Найдены похожие компании в базе (${matches.length}) — выберите, чтобы избежать дубликата:</span>
+      <button type="button" onclick="hideClientCompanySuggestions()" class="text-slate-400 hover:text-slate-600 ml-2">&times;</button>
+    </div>
+  ` + matches.map(c => `
+    <div class="p-2.5 hover:bg-amber-50/70 transition-colors flex items-center justify-between gap-2 text-xs">
+      <div class="min-w-0 flex-1 cursor-pointer" onclick="pickExistingClientCompanySuggestion(${c.id})">
+        <div class="font-bold text-slate-900 truncate flex items-center gap-1.5">
+          <span>${escapeHtml(c.company)}</span>
+          ${c.inn ? `<span class="font-mono text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded border border-slate-200 shrink-0">ИНН: ${escapeHtml(c.inn)}</span>` : ''}
+        </div>
+        <div class="text-[11px] text-slate-500 truncate mt-0.5">
+          Контакт: <strong class="text-slate-700">${escapeHtml(c.name || '—')}</strong> • Тел: <span class="font-mono">${escapeHtml(c.phone || '—')}</span>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" onclick="openDuplicateMergePromptForClient(${c.id}, ['Компания / Юрлицо'])" class="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[10px] font-bold whitespace-nowrap shadow-2xs" title="Объединить или добавить новую информацию в карточку этого клиента">
+          🔗 Объединить
+        </button>
+        <button type="button" onclick="openClientModal(${c.id}); hideClientCompanySuggestions();" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[10px] font-semibold whitespace-nowrap" title="Открыть существующую карточку клиента">
+          Открыть #${c.id}
+        </button>
+      </div>
+    </div>
+  `).join('');
+
+  dropdown.classList.remove('hidden');
+}
+
+function hideClientCompanySuggestions() {
+  const dropdown = document.getElementById('client-company-suggestions');
+  if (dropdown) {
+    dropdown.classList.add('hidden');
+    dropdown.innerHTML = '';
+  }
+}
+
+function pickExistingClientCompanySuggestion(clientId) {
+  const client = (state.clients || []).find(c => Number(c.id) === Number(clientId));
+  hideClientCompanySuggestions();
+  if (!client) return;
+  const compInput = document.getElementById('client-company');
+  if (compInput && client.company) {
+    compInput.value = client.company;
+  }
+  checkClientDuplicate();
+  openDuplicateMergePromptForClient(client.id, ['Компания / Юрлицо']);
+}
+
+document.addEventListener('click', (e) => {
+  const wrapper = document.getElementById('client-company-autocomplete-wrapper');
+  const dropdown = document.getElementById('client-company-suggestions');
+  if (dropdown && !dropdown.classList.contains('hidden')) {
+    if (wrapper && !wrapper.contains(e.target)) {
+      dropdown.classList.add('hidden');
+    }
+  }
+});
+
 function checkClientDuplicate() {
-  const clientId = document.getElementById('client-id')?.value;
+  const clientId = document.getElementById('client-id')?.value || null;
   const warn = document.getElementById('client-duplicate-warning');
   const info = document.getElementById('client-duplicate-info');
   if (!warn || !info) return;
 
-  // Only check for duplicates when creating a new client
-  if (clientId) {
-    warn.classList.add('hidden');
-    info.innerHTML = '';
-    return;
-  }
-
-  const name = (document.getElementById('client-name')?.value || '').trim().toLowerCase();
-  const phone = (document.getElementById('client-phone')?.value || '').replace(/\D/g, '');
-  const inn = (document.getElementById('client-inn')?.value || '').trim();
-
-  if (name.length < 3 && phone.length < 5 && inn.length < 3) {
-    warn.classList.add('hidden');
-    info.innerHTML = '';
-    return;
-  }
-
-  const duplicates = (state.clients || []).filter(c => {
-    // Phone match
-    if (phone.length >= 6) {
-      const cPhone = String(c.phone || '').replace(/\D/g, '');
-      if (cPhone && (cPhone.includes(phone) || phone.includes(cPhone))) return true;
-    }
-    // INN match
-    if (inn.length >= 5 && c.inn) {
-      if (c.inn.trim() === inn) return true;
-    }
-    // Name exact match
-    if (name.length >= 4 && c.name) {
-      if (c.name.trim().toLowerCase() === name) return true;
-    }
-    return false;
-  });
+  const snapshot = getClientFormPayloadSnapshot();
+  const duplicates = findClientDuplicates(snapshot, clientId);
 
   if (duplicates.length > 0) {
     warn.classList.remove('hidden');
-    info.innerHTML = duplicates.map(d => `
-      <div class="flex items-center justify-between py-1 border-b border-amber-200/60 last:border-b-0">
-        <div>
-          <span class="font-bold text-amber-950">${d.name}</span>
-          ${d.company ? `<span class="text-amber-800"> (${d.company})</span>` : ''}
-          <span class="text-amber-800"> • Тел: ${d.phone}</span>
-          ${d.inn ? `<span class="font-mono text-amber-900 font-bold"> • ИНН: ${d.inn}</span>` : ''}
+    info.innerHTML = duplicates.map(item => {
+      const d = item.client;
+      const reasonBadges = item.reasons.map(r => `<span class="px-1.5 py-0.2 rounded bg-amber-200/80 text-amber-950 font-bold text-[10px]">${escapeHtml(r)}</span>`).join(' ');
+      const reasonsJson = escapeHtml(JSON.stringify(item.reasons)).replace(/'/g, '&#39;');
+      return `
+        <div class="flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-amber-200/60 last:border-b-0">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="font-bold text-amber-950">${escapeHtml(d.company || d.name)}</span>
+              ${d.company ? `<span class="text-amber-800">(${escapeHtml(d.name)})</span>` : ''}
+              ${reasonBadges}
+            </div>
+            <div class="text-[11px] text-amber-900 mt-0.5">
+              <span>Тел: <span class="font-mono">${escapeHtml(d.phone || '—')}</span></span>
+              ${d.inn ? `<span class="font-mono font-bold"> • ИНН: ${escapeHtml(d.inn)}</span>` : ''}
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" onclick="openDuplicateMergePromptForClient(${d.id}, JSON.parse(this.dataset.reasons))" data-reasons='${reasonsJson}' class="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[10px] font-bold shadow-2xs transition-colors">
+              🔗 Объединить / Дополнить
+            </button>
+            <button type="button" onclick="openClientModal(${d.id})" class="px-2 py-1 bg-white hover:bg-slate-100 text-blue-700 border border-blue-200 rounded-lg text-[10px] font-bold transition-colors">
+              Открыть #${d.id}
+            </button>
+          </div>
         </div>
-        <button type="button" onclick="openClientModal(${d.id})" class="text-[11px] text-blue-700 hover:underline font-bold ml-2">Открыть #${d.id}</button>
-      </div>
-    `).join('');
+      `;
+    }).join('');
     if (window.lucide) lucide.createIcons();
   } else {
     warn.classList.add('hidden');
     info.innerHTML = '';
   }
+}
+
+function buildMergedClientPayload(existingClient, newPayload) {
+  const existingContacts = getClientContactsList(existingClient).map(c => ({
+    name: String(c.name || '').trim(),
+    position: String(c.position || '').trim(),
+    phone: String(c.phone || '').trim(),
+  }));
+
+  const mergedContacts = [...existingContacts];
+  const makeCtKey = (ct) => `${String(ct.name || '').trim().toLowerCase()}|${String(ct.phone || '').replace(/\D/g, '')}`;
+  const seenKeys = new Set(mergedContacts.map(makeCtKey));
+
+  const exNameLow = String(existingClient.name || '').trim().toLowerCase();
+  const exPhoneDig = String(existingClient.phone || '').replace(/\D/g, '');
+  const newName = String(newPayload.name || '').trim();
+  const newPhone = String(newPayload.phone || '').trim();
+  const newPhoneDig = newPhone.replace(/\D/g, '');
+  const newPos = String(newPayload.position || '').trim();
+
+  // If the new form has another contact person or phone number, preserve it in additional contacts!
+  if (newName && (newName.toLowerCase() !== exNameLow || (newPhoneDig && newPhoneDig !== exPhoneDig))) {
+    const primaryAsExtra = { name: newName, position: newPos, phone: newPhone };
+    const k = makeCtKey(primaryAsExtra);
+    if (!seenKeys.has(k)) {
+      seenKeys.add(k);
+      mergedContacts.push(primaryAsExtra);
+    }
+  }
+
+  (Array.isArray(newPayload.contacts) ? newPayload.contacts : []).forEach(ct => {
+    const clean = {
+      name: String(ct.name || '').trim(),
+      position: String(ct.position || '').trim(),
+      phone: String(ct.phone || '').trim(),
+    };
+    if (!clean.name && !clean.position && !clean.phone) return;
+    const k = makeCtKey(clean);
+    if (!seenKeys.has(k)) {
+      seenKeys.add(k);
+      mergedContacts.push(clean);
+    }
+  });
+
+  const extraNoteParts = [];
+  const exNotes = String(existingClient.notes || '').trim();
+  const newNotes = String(newPayload.notes || '').trim();
+  if (exNotes) extraNoteParts.push(exNotes);
+  if (newNotes && !exNotes.includes(newNotes)) extraNoteParts.push(newNotes);
+  if (newPayload.email && existingClient.email && newPayload.email.toLowerCase() !== existingClient.email.toLowerCase()) {
+    const line = `Доп. email: ${newPayload.email}`;
+    if (!exNotes.includes(line)) extraNoteParts.push(line);
+  }
+  if (newPayload.address && existingClient.address && newPayload.address.toLowerCase() !== existingClient.address.toLowerCase()) {
+    const line = `Доп. адрес: ${newPayload.address}`;
+    if (!exNotes.includes(line)) extraNoteParts.push(line);
+  }
+  if (newPayload.bank_account && existingClient.bank_account && newPayload.bank_account !== existingClient.bank_account) {
+    const line = `Доп. реквизиты: ${newPayload.bank_name ? newPayload.bank_name + ' ' : ''}${newPayload.bank_account}`;
+    if (!exNotes.includes(line)) extraNoteParts.push(line);
+  }
+
+  const exPrio = normalizeClientPriorityCategory(existingClient.priority_category);
+  const newPrio = normalizeClientPriorityCategory(newPayload.priority_category);
+  const finalPrio = exPrio !== 'standard' ? exPrio : newPrio;
+
+  return {
+    name: String(existingClient.name || newName || 'Клиент').trim(),
+    position: String(existingClient.position || newPos || '').trim(),
+    priority_category: finalPrio,
+    contacts: mergedContacts,
+    secondary_contact: formatClientContactsSummaryJS(mergedContacts),
+    company: String(existingClient.company || newPayload.company || '').trim(),
+    phone: String(existingClient.phone || newPhone || '').trim(),
+    email: String(existingClient.email || newPayload.email || '').trim(),
+    address: String(existingClient.address || newPayload.address || '').trim(),
+    notes: extraNoteParts.join('\n').trim(),
+    inn: String(existingClient.inn || newPayload.inn || '').trim(),
+    bank_name: String(existingClient.bank_name || newPayload.bank_name || '').trim(),
+    bank_account: String(existingClient.bank_account || newPayload.bank_account || '').trim(),
+  };
+}
+
+function describeClientMergeDiff(existingClient, newPayload) {
+  const changes = [];
+  if (!existingClient.company && newPayload.company) changes.push(`Компания: «${newPayload.company}»`);
+  if (!existingClient.inn && newPayload.inn) changes.push(`ИНН: ${newPayload.inn}`);
+  if (!existingClient.bank_name && newPayload.bank_name) changes.push(`Банк: «${newPayload.bank_name}»`);
+  if (!existingClient.bank_account && newPayload.bank_account) changes.push(`Счет: ${newPayload.bank_account}`);
+  if (!existingClient.email && newPayload.email) changes.push(`Email: ${newPayload.email}`);
+  if (!existingClient.address && newPayload.address) changes.push(`Адрес: ${newPayload.address}`);
+  if (!existingClient.position && newPayload.position) changes.push(`Должность: ${newPayload.position}`);
+
+  const merged = buildMergedClientPayload(existingClient, newPayload);
+  const oldCtCount = getClientContactsList(existingClient).length;
+  if (merged.contacts.length > oldCtCount) {
+    changes.push(`Новых доп. контактов: +${merged.contacts.length - oldCtCount}`);
+  }
+  if (merged.notes && merged.notes !== String(existingClient.notes || '').trim()) {
+    changes.push('Новые заметки / доп. данные будут добавлены к старой карточке');
+  }
+  return changes;
+}
+
+let pendingDuplicateMergeState = null;
+
+function openDuplicateMergePrompt(matches, formPayload, sourceClientId = null) {
+  if (!Array.isArray(matches) || matches.length === 0) return;
+  pendingDuplicateMergeState = {
+    matches,
+    selectedTargetId: matches[0].client.id,
+    formPayload,
+    sourceClientId: sourceClientId ? parseInt(sourceClientId, 10) : null,
+  };
+  renderDuplicateMergeModalContent();
+  openModal('modal-client-duplicate-merge');
+  if (window.lucide) lucide.createIcons();
+}
+
+function openDuplicateMergePromptForClient(targetClientId, reasons = ['Компания / Юрлицо']) {
+  const targetClient = (state.clients || []).find(c => Number(c.id) === Number(targetClientId));
+  if (!targetClient) return;
+  const sourceClientId = document.getElementById('client-id')?.value || null;
+  const formPayload = getClientFormPayloadSnapshot();
+  hideClientCompanySuggestions();
+  openDuplicateMergePrompt([{ client: targetClient, reasons: Array.isArray(reasons) ? reasons : ['Совпадение'], isCompanyOrInn: true }], formPayload, sourceClientId);
+}
+
+function selectDuplicateMergeTarget(targetId) {
+  if (!pendingDuplicateMergeState) return;
+  pendingDuplicateMergeState.selectedTargetId = Number(targetId);
+  renderDuplicateMergeModalContent();
+}
+
+function renderDuplicateMergeModalContent() {
+  if (!pendingDuplicateMergeState) return;
+  const { matches, selectedTargetId, formPayload, sourceClientId } = pendingDuplicateMergeState;
+  const listEl = document.getElementById('dup-merge-candidates-list');
+  const diffEl = document.getElementById('dup-merge-diff-preview');
+
+  if (listEl) {
+    listEl.innerHTML = matches.map(m => {
+      const c = m.client;
+      const isSelected = Number(c.id) === Number(selectedTargetId);
+      const reasonTags = (m.reasons || []).map(r => `<span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">${escapeHtml(r)}</span>`).join(' ');
+      return `
+        <label onclick="selectDuplicateMergeTarget(${c.id})" class="block p-3 rounded-xl border-2 cursor-pointer transition-all ${isSelected ? 'border-blue-500 bg-blue-50/50 shadow-xs' : 'border-slate-200 hover:border-amber-300 bg-white'}">
+          <div class="flex items-start gap-2.5">
+            <input type="radio" name="dup-merge-target" value="${c.id}" ${isSelected ? 'checked' : ''} class="mt-0.5 text-blue-600">
+            <div class="min-w-0 flex-1 text-xs">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-bold text-slate-900">${escapeHtml(c.company || c.name)}</span>
+                <span class="font-mono text-[10px] text-slate-500">#${c.id}</span>
+                ${reasonTags}
+              </div>
+              <div class="text-[11px] text-slate-600 mt-0.5">
+                Контакт: <strong>${escapeHtml(c.name || '—')}</strong> • Тел: <span class="font-mono">${escapeHtml(c.phone || '—')}</span>
+                ${c.inn ? ` • ИНН: <strong class="font-mono">${escapeHtml(c.inn)}</strong>` : ''}
+              </div>
+              ${c.bank_name || c.email ? `<div class="text-[10px] text-slate-400 mt-0.5">${c.bank_name ? 'Банк: ' + escapeHtml(c.bank_name) : ''}${c.bank_name && c.email ? ' • ' : ''}${c.email ? escapeHtml(c.email) : ''}</div>` : ''}
+            </div>
+          </div>
+        </label>
+      `;
+    }).join('');
+  }
+
+  const selectedMatch = matches.find(m => Number(m.client.id) === Number(selectedTargetId)) || matches[0];
+  if (diffEl && selectedMatch) {
+    const changes = describeClientMergeDiff(selectedMatch.client, formPayload);
+    if (changes.length > 0) {
+      diffEl.innerHTML = `
+        <div class="font-bold text-blue-900">✨ Новая информация, которая будет добавлена к клиенту #${selectedMatch.client.id}:</div>
+        <ul class="list-disc pl-4 space-y-0.5 text-[11px] text-blue-900">
+          ${changes.map(ch => `<li>${escapeHtml(ch)}</li>`).join('')}
+        </ul>
+      `;
+    } else if (sourceClientId) {
+      diffEl.innerHTML = `<div class="font-semibold text-blue-900">Все сделки, техника и задачи из карточки #${sourceClientId} будут перенесены в карточку клиента #${selectedMatch.client.id}.</div>`;
+    } else {
+      diffEl.innerHTML = `<div class="font-semibold text-blue-900">Все данные уже присутствуют в карточке #${selectedMatch.client.id}. Вы можете объединить (обновить карточку) или открыть существующего клиента без создания дубликата.</div>`;
+    }
+  }
+}
+
+async function confirmMergeClientFromModal() {
+  if (!pendingDuplicateMergeState) return;
+  const { matches, selectedTargetId, formPayload, sourceClientId } = pendingDuplicateMergeState;
+  const targetMatch = matches.find(m => Number(m.client.id) === Number(selectedTargetId)) || matches[0];
+  if (!targetMatch) return;
+
+  const targetClient = targetMatch.client;
+  const mergedPayload = buildMergedClientPayload(targetClient, formPayload);
+
+  try {
+    let res;
+    if (sourceClientId && Number(sourceClientId) !== Number(targetClient.id)) {
+      res = await fetch('/api/clients/merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source_client_id: Number(sourceClientId),
+          target_client_id: Number(targetClient.id),
+          merged_data: mergedPayload,
+        })
+      });
+    } else {
+      res = await fetch(`/api/clients/${targetClient.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(mergedPayload)
+      });
+      if (!res.ok) {
+        res = await fetch(`/api/clients/${targetClient.id}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(mergedPayload)
+        });
+      }
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || data.message || 'Ошибка объединения клиентов');
+
+    showToast(`Данные объединены и добавлены к клиенту «${mergedPayload.company || mergedPayload.name}» (#${targetClient.id})!`);
+    pendingDuplicateMergeState = null;
+    closeModal('modal-client-duplicate-merge');
+    closeModal('modal-client');
+    await loadClients();
+    await loadClientsListOptions();
+    await loadEquipment();
+    await loadDeals();
+    loadDashboard();
+  } catch (err) {
+    showToast(err.message || 'Ошибка объединения клиентов', 'error');
+  }
+}
+
+function openSelectedDuplicateClientFromModal() {
+  if (!pendingDuplicateMergeState) return;
+  const targetId = pendingDuplicateMergeState.selectedTargetId;
+  pendingDuplicateMergeState = null;
+  closeModal('modal-client-duplicate-merge');
+  openClientModal(targetId);
+}
+
+async function forceCreateNewClientIgnoringDuplicate() {
+  pendingDuplicateMergeState = null;
+  closeModal('modal-client-duplicate-merge');
+  await saveClient(null, true);
 }
 
 function getClientContactsList(clientObj) {
@@ -6676,6 +7100,10 @@ function openClientModal(clientId = null) {
   form.reset();
   document.getElementById('client-id').value = '';
   document.getElementById('btn-delete-client').classList.add('hidden');
+  hideClientCompanySuggestions();
+  if (!Array.isArray(state.clients) || state.clients.length === 0) {
+    loadClients();
+  }
 
   // Clear duplicate warning
   const warn = document.getElementById('client-duplicate-warning');
@@ -6734,27 +7162,20 @@ function openClientModal(clientId = null) {
   if (window.lucide) lucide.createIcons();
 }
 
-async function saveClient(e) {
-  e.preventDefault();
+async function saveClient(e, forceCreateDuplicate = false) {
+  if (e && typeof e.preventDefault === 'function') e.preventDefault();
+  hideClientCompanySuggestions();
   const clientId = document.getElementById('client-id').value;
-  const contacts = collectClientContactsFromForm();
-  const secondarySummary = formatClientContactsSummaryJS(contacts);
-  const payload = {
-    name: document.getElementById('client-name').value.trim(),
-    position: (document.getElementById('client-position')?.value || '').trim(),
-    priority_category: normalizeClientPriorityCategory(document.getElementById('client-priority-category')?.value || 'standard'),
-    contacts,
-    secondary_contact: secondarySummary,
-    company: document.getElementById('client-company').value.trim(),
-    phone: document.getElementById('client-phone').value.trim(),
-    email: document.getElementById('client-email').value.trim(),
-    address: document.getElementById('client-address').value.trim(),
-    notes: document.getElementById('client-notes').value.trim(),
-    // Optional requisites (Requirement #5)
-    inn: (document.getElementById('client-inn')?.value || '').trim(),
-    bank_name: (document.getElementById('client-bank-name')?.value || '').trim(),
-    bank_account: (document.getElementById('client-bank-account')?.value || '').trim(),
-  };
+  const payload = getClientFormPayloadSnapshot();
+
+  // Check for Company / Legal Entity or INN match before saving to prevent duplicates
+  if (!forceCreateDuplicate) {
+    const strongDuplicates = findClientDuplicates(payload, clientId || null).filter(m => m.isCompanyOrInn);
+    if (strongDuplicates.length > 0) {
+      openDuplicateMergePrompt(strongDuplicates, payload, clientId || null);
+      return;
+    }
+  }
 
   try {
     let res;

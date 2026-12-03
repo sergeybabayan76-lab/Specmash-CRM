@@ -1128,6 +1128,80 @@ def delete_client(client_id: int) -> Dict[str, Any]:
         client.delete(f"/clients?id=eq.{client_id}")
         return {"id": client_id, "message": "Клиент удален"}
 
+def merge_clients(source_client_id: int, target_client_id: int, merged_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if int(source_client_id) == int(target_client_id):
+        raise ValueError("Нельзя объединить клиента с самим собой")
+    with get_database_client() as client:
+        target_r = client.get("/clients", params={"id": f"eq.{target_client_id}", "select": "*"})
+        source_r = client.get("/clients", params={"id": f"eq.{source_client_id}", "select": "*"})
+        if not target_r.json():
+            raise KeyError("Целевой клиент не найден")
+        if not source_r.json():
+            raise KeyError("Объединяемый клиент не найден")
+
+        target_raw = target_r.json()[0]
+        source_raw = source_r.json()[0]
+
+        t_notes, t_inn, t_bank, t_acc = parse_client_notes(target_raw.get("notes") or "")
+        t_cd = extract_client_contacts_data(target_raw.get("notes") or "")
+        s_notes, s_inn, s_bank, s_acc = parse_client_notes(source_raw.get("notes") or "")
+        s_cd = extract_client_contacts_data(source_raw.get("notes") or "")
+
+        # Merge contacts without losing either client's primary or additional contacts
+        merged_contacts = list(t_cd["contacts"])
+        seen_ct = {((c.get("name") or "").strip().lower(), re.sub(r"\D", "", str(c.get("phone") or ""))) for c in merged_contacts}
+
+        t_name_low = (target_raw.get("name") or "").strip().lower()
+        t_phone_dig = re.sub(r"\D", "", str(target_raw.get("phone") or ""))
+        s_name = (source_raw.get("name") or "").strip()
+        s_phone = (source_raw.get("phone") or "").strip()
+        s_phone_dig = re.sub(r"\D", "", s_phone)
+        if s_name and (s_name.lower() != t_name_low or (s_phone_dig and s_phone_dig != t_phone_dig)):
+            key = (s_name.lower(), s_phone_dig)
+            if key not in seen_ct:
+                seen_ct.add(key)
+                merged_contacts.append({"name": s_name, "position": s_cd["position"], "phone": s_phone})
+
+        for ct in s_cd["contacts"]:
+            key = ((ct.get("name") or "").strip().lower(), re.sub(r"\D", "", str(ct.get("phone") or "")))
+            if key not in seen_ct:
+                seen_ct.add(key)
+                merged_contacts.append(ct)
+
+        extra_notes = [n for n in [t_notes, s_notes] if n and n.strip()]
+        combined_notes = "\n".join(dict.fromkeys(extra_notes))
+
+        final_data: Dict[str, Any] = {
+            "name": (target_raw.get("name") or s_name or "Клиент").strip(),
+            "company": (target_raw.get("company") or source_raw.get("company") or "").strip(),
+            "phone": (target_raw.get("phone") or s_phone or "").strip(),
+            "email": (target_raw.get("email") or source_raw.get("email") or "").strip(),
+            "address": (target_raw.get("address") or source_raw.get("address") or "").strip(),
+            "inn": t_inn or s_inn,
+            "bank_name": t_bank or s_bank,
+            "bank_account": t_acc or s_acc,
+            "position": t_cd["position"] or s_cd["position"],
+            "priority_category": t_cd["priority_category"] if t_cd["priority_category"] != "standard" else s_cd["priority_category"],
+            "contacts": merged_contacts,
+            "secondary_contact": format_client_contacts_summary(merged_contacts),
+            "notes": combined_notes,
+        }
+        if isinstance(merged_data, dict):
+            for k in ("name", "company", "phone", "email", "address", "inn", "bank_name", "bank_account", "position", "priority_category", "contacts", "secondary_contact", "notes"):
+                if k in merged_data and merged_data[k] is not None:
+                    final_data[k] = merged_data[k]
+
+        # Reassign all linked deals, equipment, and tasks from source to target
+        client.patch(f"/deals?client_id=eq.{source_client_id}", json={"client_id": int(target_client_id)})
+        client.patch(f"/equipment?client_id=eq.{source_client_id}", json={"client_id": int(target_client_id)})
+        client.patch(f"/tasks?client_id=eq.{source_client_id}", json={"client_id": int(target_client_id)})
+
+        updated = update_client(int(target_client_id), final_data)
+        client.delete(f"/clients?id=eq.{source_client_id}")
+        updated["merged_from_id"] = int(source_client_id)
+        updated["message"] = f"Клиенты успешно объединены в карточку #{target_client_id}"
+        return updated
+
 # ==================== EQUIPMENT ====================
 
 def serialize_equipment_notes(notes: str, license_plate: str = "") -> str:
