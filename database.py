@@ -692,6 +692,32 @@ def normalize_client_priority_category(val: Optional[str]) -> str:
         return "unreliable"
     return "standard"
 
+def normalize_client_interested_equipment_types(val: Any) -> List[str]:
+    if not val:
+        return []
+    raw_items: List[str] = []
+    if isinstance(val, str):
+        raw_items = [part.strip() for part in re.split(r"[,;/]+", val) if part.strip()]
+    elif isinstance(val, (list, tuple, set)):
+        for item in val:
+            if item is not None and str(item).strip():
+                raw_items.append(str(item).strip())
+    else:
+        raw_items = [str(val).strip()]
+
+    found = set()
+    for item in raw_items:
+        low = item.lower()
+        if low in ("agriculture", "сельхоз", "сельхозтехника", "сельскохозяйственная", "сх", "с/х", "agro", "agri") or "сельхоз" in low:
+            found.add("agriculture")
+        elif low in ("construction", "строительная", "строительная техника", "стройтехника", "строй", "строительно-дорожная", "build") or "строит" in low:
+            found.add("construction")
+    ordered = []
+    for key in ("agriculture", "construction"):
+        if key in found:
+            ordered.append(key)
+    return ordered
+
 def serialize_client_notes(
     notes: str,
     inn: str = "",
@@ -701,6 +727,7 @@ def serialize_client_notes(
     position: str = "",
     contacts: Optional[List[Dict[str, Any]]] = None,
     priority_category: str = "standard",
+    interested_equipment_types: Optional[List[str]] = None,
 ) -> str:
     clean_notes = (notes or "").strip()
     clean_notes = re.sub(r'\[CLIENT_REQUISITES:\{.*\}\]', '', clean_notes, flags=re.DOTALL).strip()
@@ -717,6 +744,9 @@ def serialize_client_notes(
     norm_prio = normalize_client_priority_category(priority_category)
     if norm_prio != "standard":
         meta["priority_category"] = norm_prio
+    norm_interests = normalize_client_interested_equipment_types(interested_equipment_types)
+    if norm_interests:
+        meta["interested_equipment_types"] = norm_interests
     norm_contacts = normalize_client_contacts(contacts, fallback_secondary=secondary_contact)
     if norm_contacts:
         meta["contacts"] = norm_contacts
@@ -730,7 +760,7 @@ def serialize_client_notes(
 
 def extract_client_contacts_data(raw_notes: str) -> Dict[str, Any]:
     if not raw_notes:
-        return {"position": "", "contacts": [], "secondary_contact": "", "priority_category": "standard"}
+        return {"position": "", "contacts": [], "secondary_contact": "", "priority_category": "standard", "interested_equipment_types": []}
     match = re.search(r'\[CLIENT_REQUISITES:(\{.*\})\]', raw_notes, flags=re.DOTALL) or re.search(r'\[CLIENT_REQUISITES:(.*?)\]', raw_notes, flags=re.DOTALL)
     if match:
         try:
@@ -740,15 +770,17 @@ def extract_client_contacts_data(raw_notes: str) -> Dict[str, Any]:
             norm_contacts = normalize_client_contacts(meta.get("contacts"), fallback_secondary=raw_sec)
             sec_summary = format_client_contacts_summary(norm_contacts, raw_sec)
             prio_cat = normalize_client_priority_category(meta.get("priority_category"))
+            interests = normalize_client_interested_equipment_types(meta.get("interested_equipment_types"))
             return {
                 "position": pos,
                 "contacts": norm_contacts,
                 "secondary_contact": sec_summary,
                 "priority_category": prio_cat,
+                "interested_equipment_types": interests,
             }
         except Exception:
             pass
-    return {"position": "", "contacts": [], "secondary_contact": "", "priority_category": "standard"}
+    return {"position": "", "contacts": [], "secondary_contact": "", "priority_category": "standard", "interested_equipment_types": []}
 
 def extract_client_secondary_contact(raw_notes: str) -> str:
     return extract_client_contacts_data(raw_notes)["secondary_contact"]
@@ -907,6 +939,7 @@ def list_clients(q: Optional[str] = None) -> List[Dict[str, Any]]:
             item["contacts"] = contacts_data["contacts"]
             item["secondary_contact"] = contacts_data["secondary_contact"]
             item["priority_category"] = contacts_data["priority_category"]
+            item["interested_equipment_types"] = contacts_data["interested_equipment_types"]
             item["equipment_count"] = len(client_eq_list)
             item["equipment_list"] = client_eq_list
             item["deals_count"] = len(client_deals)
@@ -922,6 +955,7 @@ def create_client(client_data: Dict[str, Any]) -> Dict[str, Any]:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         pos_val = (client_data.get("position") or "").strip()
         prio_cat = normalize_client_priority_category(client_data.get("priority_category"))
+        norm_interests = normalize_client_interested_equipment_types(client_data.get("interested_equipment_types"))
         raw_sec = (client_data.get("secondary_contact") or "").strip()
         norm_contacts = normalize_client_contacts(client_data.get("contacts"), fallback_secondary=raw_sec)
         sec_contact = format_client_contacts_summary(norm_contacts, raw_sec)
@@ -934,6 +968,7 @@ def create_client(client_data: Dict[str, Any]) -> Dict[str, Any]:
             position=pos_val,
             contacts=norm_contacts,
             priority_category=prio_cat,
+            interested_equipment_types=norm_interests,
         )
         payload = {
             "id": next_id,
@@ -957,6 +992,7 @@ def create_client(client_data: Dict[str, Any]) -> Dict[str, Any]:
         item["contacts"] = norm_contacts
         item["secondary_contact"] = sec_contact
         item["priority_category"] = prio_cat
+        item["interested_equipment_types"] = norm_interests
         item["notes"] = (client_data.get("notes") or "").strip()
         item["equipment_count"] = 0
         item["equipment_list"] = []
@@ -983,6 +1019,7 @@ def get_crm_client(client_id: int) -> Dict[str, Any]:
         c["contacts"] = contacts_data["contacts"]
         c["secondary_contact"] = contacts_data["secondary_contact"]
         c["priority_category"] = contacts_data["priority_category"]
+        c["interested_equipment_types"] = contacts_data["interested_equipment_types"]
 
         eq_r = client.get("/equipment", params={"client_id": f"eq.{client_id}", "order": "id.desc"})
         client_eq = list(eq_r.json() if eq_r.status_code == 200 else [])
@@ -1075,6 +1112,7 @@ def update_client(client_id: int, client_data: Dict[str, Any]) -> Dict[str, Any]
         new_acc = client_data.get("bank_account") if "bank_account" in client_data and client_data["bank_account"] is not None else old_acc
         new_pos = str(client_data.get("position") or "").strip() if "position" in client_data and client_data["position"] is not None else old_contacts_data["position"]
         new_prio_cat = normalize_client_priority_category(client_data.get("priority_category")) if "priority_category" in client_data and client_data["priority_category"] is not None else old_contacts_data["priority_category"]
+        new_interests = normalize_client_interested_equipment_types(client_data.get("interested_equipment_types")) if "interested_equipment_types" in client_data and client_data["interested_equipment_types"] is not None else old_contacts_data["interested_equipment_types"]
         raw_sec_in = str(client_data.get("secondary_contact") or "").strip() if "secondary_contact" in client_data and client_data["secondary_contact"] is not None else old_contacts_data["secondary_contact"]
         if "contacts" in client_data and client_data["contacts"] is not None:
             new_contacts = normalize_client_contacts(client_data["contacts"], fallback_secondary=raw_sec_in)
@@ -1094,6 +1132,7 @@ def update_client(client_id: int, client_data: Dict[str, Any]) -> Dict[str, Any]
             position=new_pos,
             contacts=new_contacts,
             priority_category=new_prio_cat,
+            interested_equipment_types=new_interests,
         )
 
         payload = {
@@ -1119,6 +1158,7 @@ def update_client(client_id: int, client_data: Dict[str, Any]) -> Dict[str, Any]
             "contacts": new_contacts,
             "secondary_contact": new_sec,
             "priority_category": new_prio_cat,
+            "interested_equipment_types": new_interests,
             "notes": new_notes_raw,
             "message": "Данные клиента обновлены"
         }
@@ -1171,6 +1211,10 @@ def merge_clients(source_client_id: int, target_client_id: int, merged_data: Opt
         extra_notes = [n for n in [t_notes, s_notes] if n and n.strip()]
         combined_notes = "\n".join(dict.fromkeys(extra_notes))
 
+        merged_interests = normalize_client_interested_equipment_types(
+            list(t_cd.get("interested_equipment_types") or []) + list(s_cd.get("interested_equipment_types") or [])
+        )
+
         final_data: Dict[str, Any] = {
             "name": (target_raw.get("name") or s_name or "Клиент").strip(),
             "company": (target_raw.get("company") or source_raw.get("company") or "").strip(),
@@ -1182,12 +1226,13 @@ def merge_clients(source_client_id: int, target_client_id: int, merged_data: Opt
             "bank_account": t_acc or s_acc,
             "position": t_cd["position"] or s_cd["position"],
             "priority_category": t_cd["priority_category"] if t_cd["priority_category"] != "standard" else s_cd["priority_category"],
+            "interested_equipment_types": merged_interests,
             "contacts": merged_contacts,
             "secondary_contact": format_client_contacts_summary(merged_contacts),
             "notes": combined_notes,
         }
         if isinstance(merged_data, dict):
-            for k in ("name", "company", "phone", "email", "address", "inn", "bank_name", "bank_account", "position", "priority_category", "contacts", "secondary_contact", "notes"):
+            for k in ("name", "company", "phone", "email", "address", "inn", "bank_name", "bank_account", "position", "priority_category", "interested_equipment_types", "contacts", "secondary_contact", "notes"):
                 if k in merged_data and merged_data[k] is not None:
                     final_data[k] = merged_data[k]
 

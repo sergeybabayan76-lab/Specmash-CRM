@@ -3302,6 +3302,51 @@ function getClientPriorityBadgeHtml(obj, showStandard = false) {
   return '';
 }
 
+function normalizeClientInterestedEquipmentTypesJS(val) {
+  if (!val) return [];
+  const rawItems = Array.isArray(val)
+    ? val.map(v => String(v || '').trim()).filter(Boolean)
+    : String(val).split(/[,;/]+/).map(s => s.trim()).filter(Boolean);
+  const found = new Set();
+  rawItems.forEach(item => {
+    const low = item.toLowerCase();
+    if (['agriculture', 'сельхоз', 'сельхозтехника', 'сельскохозяйственная', 'сх', 'с/х', 'agro', 'agri'].includes(low) || low.includes('сельхоз')) {
+      found.add('agriculture');
+    } else if (['construction', 'строительная', 'строительная техника', 'стройтехника', 'строй', 'строительно-дорожная', 'build'].includes(low) || low.includes('строит')) {
+      found.add('construction');
+    }
+  });
+  return ['agriculture', 'construction'].filter(k => found.has(k));
+}
+
+function getClientInterestLabelJS(typeKey) {
+  if (typeKey === 'agriculture') return 'Сельхоз';
+  if (typeKey === 'construction') return 'Строительная';
+  return String(typeKey || '');
+}
+
+function getClientInterestBadgesHtml(clientObj) {
+  if (!clientObj) return '';
+  const types = normalizeClientInterestedEquipmentTypesJS(clientObj.interested_equipment_types);
+  if (types.length === 0) return '';
+  return types.map(t => {
+    if (t === 'agriculture') {
+      return '<span class="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold shrink-0" title="Интересует сельскохозяйственная техника">🌾 Сельхоз</span>';
+    }
+    if (t === 'construction') {
+      return '<span class="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold shrink-0" title="Интересует строительная техника">🏗️ Строительная</span>';
+    }
+    return '';
+  }).join('');
+}
+
+function collectClientInterestsFromForm() {
+  const res = [];
+  if (document.getElementById('client-interest-agriculture')?.checked) res.push('agriculture');
+  if (document.getElementById('client-interest-construction')?.checked) res.push('construction');
+  return res;
+}
+
 function renderKanbanCard(deal) {
   let priorityBadge = '';
   if (deal.priority === 'urgent') priorityBadge = '<span class="badge-urgent text-[10px] font-bold px-1.5 py-0.5 rounded">🔥 Срочно</span>';
@@ -3543,12 +3588,18 @@ function renderClientsTable() {
   const tbody = document.getElementById('clients-table-body');
   if (!tbody) return;
 
-  if (state.clients.length === 0) {
+  const interestFilter = document.getElementById('clients-interest-filter')?.value || 'all';
+  const displayedClients = (state.clients || []).filter(c => {
+    if (!interestFilter || interestFilter === 'all') return true;
+    return normalizeClientInterestedEquipmentTypesJS(c.interested_equipment_types).includes(interestFilter);
+  });
+
+  if (displayedClients.length === 0) {
     tbody.innerHTML = `<tr><td colspan="6" class="p-8 text-center text-slate-400 text-xs">Клиенты не найдены</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = state.clients.map(c => {
+  tbody.innerHTML = displayedClients.map(c => {
     const fleet = getClientFleetItems(c);
     const eqCount = fleet.length > 0 ? fleet.length : Number(c.equipment_count || 0);
     const fleetPreviewHtml = fleet.length > 0
@@ -3564,6 +3615,7 @@ function renderClientsTable() {
     const isUnrel = isClientUnreliable(c);
     const isPrio = isClientPriority(c);
     const prioBadge = getClientPriorityBadgeHtml(c, true);
+    const interestBadges = getClientInterestBadgesHtml(c);
     return `
     <tr class="hover:bg-slate-50/80 transition-colors ${isUnrel ? 'bg-rose-50/30' : (isPrio ? 'bg-amber-50/30' : '')}">
       <td class="p-3.5">
@@ -3572,6 +3624,7 @@ function renderClientsTable() {
             ${isPrio ? '⭐ ' : ''}${c.name}${c.position ? `<span class="text-xs font-medium text-blue-700 ml-1.5">(${escapeHtml(c.position)})</span>` : ''}
           </button>
           ${prioBadge}
+          ${interestBadges}
         </div>
         <span class="text-xs ${isUnrel ? 'text-rose-500 font-semibold' : (isPrio ? 'text-amber-700 font-semibold' : 'text-slate-400')}">${c.company || 'Частное лицо'}</span>
         ${(() => {
@@ -3723,6 +3776,10 @@ async function viewClientDetails(clientId) {
     const prioViewBadge = document.getElementById('view-client-priority-badge');
     if (prioViewBadge) {
       prioViewBadge.innerHTML = getClientPriorityBadgeHtml(client, true);
+    }
+    const interestViewBadges = document.getElementById('view-client-interest-badges');
+    if (interestViewBadges) {
+      interestViewBadges.innerHTML = getClientInterestBadgesHtml(client);
     }
     document.getElementById('view-client-company').textContent = client.company || 'Частный заказчик';
     document.getElementById('view-client-phone').textContent = client.phone;
@@ -6551,6 +6608,7 @@ function getClientFormPayloadSnapshot() {
     name: (document.getElementById('client-name')?.value || '').trim(),
     position: (document.getElementById('client-position')?.value || '').trim(),
     priority_category: normalizeClientPriorityCategory(document.getElementById('client-priority-category')?.value || 'standard'),
+    interested_equipment_types: collectClientInterestsFromForm(),
     contacts,
     secondary_contact: formatClientContactsSummaryJS(contacts),
     company: (document.getElementById('client-company')?.value || '').trim(),
@@ -6829,10 +6887,16 @@ function buildMergedClientPayload(existingClient, newPayload) {
   const newPrio = normalizeClientPriorityCategory(newPayload.priority_category);
   const finalPrio = exPrio !== 'standard' ? exPrio : newPrio;
 
+  const mergedInterests = normalizeClientInterestedEquipmentTypesJS([
+    ...normalizeClientInterestedEquipmentTypesJS(existingClient.interested_equipment_types),
+    ...normalizeClientInterestedEquipmentTypesJS(newPayload.interested_equipment_types),
+  ]);
+
   return {
     name: String(existingClient.name || newName || 'Клиент').trim(),
     position: String(existingClient.position || newPos || '').trim(),
     priority_category: finalPrio,
+    interested_equipment_types: mergedInterests,
     contacts: mergedContacts,
     secondary_contact: formatClientContactsSummaryJS(mergedContacts),
     company: String(existingClient.company || newPayload.company || '').trim(),
@@ -6857,6 +6921,11 @@ function describeClientMergeDiff(existingClient, newPayload) {
   if (!existingClient.position && newPayload.position) changes.push(`Должность: ${newPayload.position}`);
 
   const merged = buildMergedClientPayload(existingClient, newPayload);
+  const oldInterests = normalizeClientInterestedEquipmentTypesJS(existingClient.interested_equipment_types);
+  const addedInterests = (merged.interested_equipment_types || []).filter(t => !oldInterests.includes(t));
+  if (addedInterests.length > 0) {
+    changes.push(`Тип интересующей техники: +${addedInterests.map(getClientInterestLabelJS).join(', ')}`);
+  }
   const oldCtCount = getClientContactsList(existingClient).length;
   if (merged.contacts.length > oldCtCount) {
     changes.push(`Новых доп. контактов: +${merged.contacts.length - oldCtCount}`);
@@ -7117,6 +7186,8 @@ function openClientModal(clientId = null) {
   const bankAccEl = document.getElementById('client-bank-account');
   const posEl = document.getElementById('client-position');
   const prioCatEl = document.getElementById('client-priority-category');
+  const interestAgroEl = document.getElementById('client-interest-agriculture');
+  const interestConstEl = document.getElementById('client-interest-construction');
   const secContactEl = document.getElementById('client-secondary-contact');
   const contactsListEl = document.getElementById('client-contacts-list');
   if (innEl) innEl.value = '';
@@ -7124,6 +7195,8 @@ function openClientModal(clientId = null) {
   if (bankAccEl) bankAccEl.value = '';
   if (posEl) posEl.value = '';
   if (prioCatEl) prioCatEl.value = 'standard';
+  if (interestAgroEl) interestAgroEl.checked = false;
+  if (interestConstEl) interestConstEl.checked = false;
   if (secContactEl) secContactEl.value = '';
   if (contactsListEl) contactsListEl.innerHTML = '';
   syncClientContactsEmptyState();
@@ -7142,6 +7215,9 @@ function openClientModal(clientId = null) {
       document.getElementById('client-name').value = client.name;
       if (posEl) posEl.value = client.position || '';
       if (prioCatEl) prioCatEl.value = normalizeClientPriorityCategory(client.priority_category);
+      const clientInterests = normalizeClientInterestedEquipmentTypesJS(client.interested_equipment_types);
+      if (interestAgroEl) interestAgroEl.checked = clientInterests.includes('agriculture');
+      if (interestConstEl) interestConstEl.checked = clientInterests.includes('construction');
       if (secContactEl) secContactEl.value = client.secondary_contact || '';
       const existingContacts = getClientContactsList(client);
       existingContacts.forEach(ct => addClientContactRow(ct));
@@ -7245,6 +7321,7 @@ async function saveClient(e, forceCreateDuplicate = false) {
       }
     }
     loadDashboard();
+    handleWaAudienceChange();
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -8113,6 +8190,21 @@ async function loadWhatsAppConfig() {
         text.textContent = 'Требуется Access Token';
       }
     }
+
+    // Ensure clients and deals are loaded so the audience recipient counter is accurate
+    if (!Array.isArray(state.clients) || state.clients.length === 0) {
+      try {
+        const cr = await fetch('/api/clients');
+        if (cr.ok) state.clients = crmStore.mergeWithServer('clients', await cr.json());
+      } catch (e) {}
+    }
+    if (!Array.isArray(state.deals) || state.deals.length === 0) {
+      try {
+        const dr = await fetch('/api/deals');
+        if (dr.ok) state.deals = crmStore.mergeWithServer('deals', await dr.json());
+      } catch (e) {}
+    }
+    handleWaAudienceChange();
   } catch (err) {
     console.error('Error loading WhatsApp config:', err);
   }
@@ -8190,16 +8282,64 @@ function updateWaLivePreview() {
   }
 }
 
-function handleWaAudienceChange(val) {
+function getFilteredWhatsAppRecipients(recType = null, interestFilter = null) {
+  const effectiveRecType = recType || document.getElementById('wa-recipient-type')?.value || 'all';
+  const effectiveInterest = interestFilter || document.getElementById('wa-equipment-interest-filter')?.value || 'all';
+  const clientsWithPhone = (state.clients || []).filter(c => String(c.phone || '').trim().length > 0);
+  const deals = Array.isArray(state.deals) ? state.deals : [];
+
+  let targets = clientsWithPhone;
+  if (effectiveRecType === 'active_deals') {
+    const activeIds = new Set(
+      deals.filter(d => d.stage !== 'completed' && d.stage !== 'ready').map(d => Number(d.client_id))
+    );
+    targets = clientsWithPhone.filter(c => activeIds.has(Number(c.id)));
+  } else if (effectiveRecType === 'completed_deals') {
+    const completedIds = new Set(
+      deals.filter(d => d.stage === 'completed' || d.stage === 'ready').map(d => Number(d.client_id))
+    );
+    targets = clientsWithPhone.filter(c => completedIds.has(Number(c.id)));
+  }
+
+  if (effectiveInterest === 'agriculture' || effectiveInterest === 'construction') {
+    targets = targets.filter(c =>
+      normalizeClientInterestedEquipmentTypesJS(c.interested_equipment_types).includes(effectiveInterest)
+    );
+  }
+  return targets;
+}
+
+function handleWaAudienceChange() {
   const hint = document.getElementById('wa-audience-count-hint');
+  const previewEl = document.getElementById('wa-audience-preview-names');
   if (!hint) return;
-  const count = (state.clients || []).filter(c => c.phone).length;
-  if (val === 'active_deals') {
-    hint.innerHTML = 'Определено получателей с активными нарядами: <strong>' + Math.max(1, Math.round(count * 0.4)) + '</strong>';
-  } else if (val === 'completed_deals') {
-    hint.innerHTML = 'Определено получателей с закрытыми нарядами: <strong>' + Math.max(1, Math.round(count * 0.6)) + '</strong>';
-  } else {
-    hint.innerHTML = 'Определено получателей: <strong>' + count + '</strong>';
+  const recType = document.getElementById('wa-recipient-type')?.value || 'all';
+  const interestFilter = document.getElementById('wa-equipment-interest-filter')?.value || 'all';
+  const targets = getFilteredWhatsAppRecipients(recType, interestFilter);
+
+  const filterNote = interestFilter === 'agriculture'
+    ? ' (🌾 Сельхоз)'
+    : (interestFilter === 'construction' ? ' (🏗️ Строительная)' : '');
+
+  let baseLabel = 'Определено получателей';
+  if (recType === 'active_deals') baseLabel = 'Получателей с активными нарядами';
+  else if (recType === 'completed_deals') baseLabel = 'Получателей с закрытыми нарядами';
+
+  hint.className = targets.length > 0
+    ? 'text-[11px] text-emerald-700 font-medium mt-1.5'
+    : 'text-[11px] text-amber-700 font-medium mt-1.5';
+  hint.innerHTML = `${baseLabel}${filterNote}: <strong>${targets.length}</strong>`;
+
+  if (previewEl) {
+    if (targets.length === 0) {
+      previewEl.textContent = interestFilter !== 'all'
+        ? 'Нет клиентов с указанным типом техники и номером телефона. Отметьте тип техники в карточке клиента.'
+        : 'Нет клиентов с заполненным номером телефона.';
+    } else {
+      const sample = targets.slice(0, 5).map(c => c.company ? `${c.name} (${c.company})` : c.name);
+      const more = targets.length > 5 ? ` и ещё ${targets.length - 5}` : '';
+      previewEl.textContent = `Получатели: ${sample.join(', ')}${more}`;
+    }
   }
 }
 
@@ -8212,6 +8352,13 @@ async function sendWhatsAppBroadcast() {
   }
 
   const recType = document.getElementById('wa-recipient-type')?.value || 'all';
+  const interestFilter = document.getElementById('wa-equipment-interest-filter')?.value || 'all';
+  const matchedRecipients = getFilteredWhatsAppRecipients(recType, interestFilter);
+  if (Array.isArray(state.clients) && state.clients.length > 0 && matchedRecipients.length === 0) {
+    showToast('По выбранному фильтру получателей не найдено. Проверьте тип техники в карточках клиентов.', 'error');
+    return;
+  }
+
   const btn = document.getElementById('btn-wa-send-broadcast');
   if (btn) {
     btn.disabled = true;
@@ -8227,13 +8374,18 @@ async function sendWhatsAppBroadcast() {
       },
       body: JSON.stringify({
         recipient_type: recType,
+        equipment_interest_filter: interestFilter,
         message: message
       })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || data.message || 'Ошибка рассылки');
 
-    showToast(`Рассылка WhatsApp успешно выполнена! Отправлено: ${data.sent_count} из ${data.total_targets}`, 'info');
+    if (data.total_targets === 0) {
+      showToast('Рассылка не отправлена: по заданному фильтру не найдено получателей с номером телефона.', 'error');
+    } else {
+      showToast(`Рассылка WhatsApp успешно выполнена! Отправлено: ${data.sent_count} из ${data.total_targets}`, 'info');
+    }
     await loadWhatsAppLogs();
   } catch (err) {
     showToast(err.message, 'error');

@@ -208,6 +208,7 @@ class ClientCreate(BaseModel):
     name: str
     position: Optional[str] = ""
     priority_category: Optional[str] = "standard"
+    interested_equipment_types: Optional[List[str]] = None
     company: Optional[str] = ""
     phone: Optional[str] = ""
     email: Optional[str] = ""
@@ -320,6 +321,7 @@ class WhatsAppSendRequest(BaseModel):
 
 class WhatsAppBroadcastRequest(BaseModel):
     recipient_type: str = "all"
+    equipment_interest_filter: Optional[str] = "all"
     client_ids: Optional[List[int]] = None
     message: str
     template_name: Optional[str] = None
@@ -1422,6 +1424,22 @@ def send_whatsapp_broadcast(
     elif req.recipient_type == "manual" and req.client_ids:
         selected_ids = set(req.client_ids)
         targets = [c for c in clients if c.get("id") in selected_ids and c.get("phone")]
+    elif req.recipient_type in ("interest_agriculture", "interest_construction"):
+        interest_key = "agriculture" if req.recipient_type == "interest_agriculture" else "construction"
+        targets = [
+            c for c in clients
+            if c.get("phone") and interest_key in (c.get("interested_equipment_types") or [])
+        ]
+
+    interest_filter = str(req.equipment_interest_filter or "all").strip().lower()
+    if interest_filter not in ("", "all"):
+        norm_filter = database.normalize_client_interested_equipment_types(interest_filter)
+        if norm_filter:
+            filter_key = norm_filter[0]
+            targets = [
+                c for c in targets
+                if filter_key in (c.get("interested_equipment_types") or [])
+            ]
 
     results = []
     for c in targets:

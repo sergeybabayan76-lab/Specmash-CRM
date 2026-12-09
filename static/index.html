@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.6.3">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.6.4">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.6.3</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.6.4</span>
         </p>
       </div>
 
@@ -977,7 +977,12 @@
             <h2 class="text-xl font-bold text-slate-900">База клиентов и контрагентов</h2>
             <p class="text-xs text-slate-500">Контакты заказчиков, привязанный парк техники и история заказ-нарядов</p>
           </div>
-          <div class="flex items-center gap-3">
+          <div class="flex flex-wrap items-center gap-3">
+            <select id="clients-interest-filter" onchange="renderClientsTable()" class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-medium outline-none focus:border-blue-500">
+              <option value="all">🚜 Все типы техники</option>
+              <option value="agriculture">🌾 Сельхоз</option>
+              <option value="construction">🏗️ Строительная</option>
+            </select>
             <input type="text" id="clients-search" oninput="loadClients(this.value)" placeholder="Поиск по ФИО, компании, телефону..." class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-blue-500 w-64">
             <button onclick="openClientModal()" class="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm">
               <i data-lucide="user-plus" class="w-4 h-4"></i>
@@ -1255,12 +1260,22 @@
               <div class="space-y-3 text-xs">
                 <div>
                   <label class="block font-bold text-slate-700 uppercase text-[10px] mb-1">Аудитория получателей *</label>
-                  <select id="wa-recipient-type" onchange="handleWaAudienceChange(this.value)" class="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:border-emerald-500 font-medium bg-white">
+                  <select id="wa-recipient-type" onchange="handleWaAudienceChange()" class="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:border-emerald-500 font-medium bg-white">
                     <option value="all">Все клиенты из базы (по номерам телефонов)</option>
                     <option value="active_deals">Клиенты с активными заказ-нарядами в работе</option>
                     <option value="completed_deals">Клиенты с завершенными / закрытыми нарядами</option>
                   </select>
-                  <div id="wa-audience-count-hint" class="text-[11px] text-emerald-700 font-medium mt-1">Определено получателей: <strong>23</strong></div>
+                </div>
+
+                <div>
+                  <label class="block font-bold text-slate-700 uppercase text-[10px] mb-1">Фильтр по типу интересующей техники</label>
+                  <select id="wa-equipment-interest-filter" onchange="handleWaAudienceChange()" class="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:border-emerald-500 font-medium bg-white">
+                    <option value="all">🚜 Все типы техники (без фильтра)</option>
+                    <option value="agriculture">🌾 Сельхоз (сельскохозяйственная техника)</option>
+                    <option value="construction">🏗️ Строительная (строительная техника)</option>
+                  </select>
+                  <div id="wa-audience-count-hint" class="text-[11px] text-emerald-700 font-medium mt-1.5">Определено получателей: <strong>0</strong></div>
+                  <div id="wa-audience-preview-names" class="text-[10px] text-slate-500 mt-0.5 leading-snug"></div>
                 </div>
 
                 <div>
@@ -2539,6 +2554,33 @@
           <!-- Autocomplete suggestions dropdown for matching companies -->
           <div id="client-company-suggestions" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-amber-300 rounded-xl shadow-2xl z-50 max-h-60 overflow-y-auto divide-y divide-slate-100"></div>
         </div>
+
+        <!-- Interested Equipment Types (for WhatsApp marketing segmentation) -->
+        <div class="p-3 bg-emerald-50/60 border border-emerald-200 rounded-xl space-y-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="text-[11px] font-bold uppercase text-emerald-900 flex items-center gap-1.5">
+              <i data-lucide="tractor" class="w-3.5 h-3.5 text-emerald-600"></i>
+              <span>Тип интересующей техники (для рассылок WhatsApp)</span>
+            </div>
+            <span class="text-[10px] text-emerald-700">Можно выбрать один или оба варианта</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <label for="client-interest-agriculture" class="flex items-center gap-2.5 p-2.5 bg-white border border-emerald-200 hover:border-emerald-400 rounded-lg cursor-pointer transition-colors select-none">
+              <input type="checkbox" id="client-interest-agriculture" value="agriculture" class="w-4 h-4 accent-emerald-600 rounded">
+              <div>
+                <div class="text-xs font-bold text-slate-800">🌾 Сельхоз</div>
+                <div class="text-[10px] text-slate-500">Сельскохозяйственная техника</div>
+              </div>
+            </label>
+            <label for="client-interest-construction" class="flex items-center gap-2.5 p-2.5 bg-white border border-amber-200 hover:border-amber-400 rounded-lg cursor-pointer transition-colors select-none">
+              <input type="checkbox" id="client-interest-construction" value="construction" class="w-4 h-4 accent-amber-600 rounded">
+              <div>
+                <div class="text-xs font-bold text-slate-800">🏗️ Строительная</div>
+                <div class="text-[10px] text-slate-500">Строительная и дорожная техника</div>
+              </div>
+            </label>
+          </div>
+        </div>
         <div class="grid grid-cols-2 gap-4">
           <div>
             <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Телефон *</label>
@@ -3056,6 +3098,7 @@
           <div class="flex items-center gap-2 flex-wrap">
             <h3 id="view-client-name" class="font-bold text-slate-900 text-xl">Клиент</h3>
             <span id="view-client-priority-badge" class="text-xs"></span>
+            <span id="view-client-interest-badges" class="inline-flex items-center gap-1 flex-wrap text-xs"></span>
           </div>
           <p id="view-client-company" class="text-xs text-slate-500">Компания</p>
         </div>
@@ -3384,9 +3427,9 @@
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.6.3"></script>
+  <script src="/static/app/core/router.js?v=1.2.6.4"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
   <script src="/static/app/pages/index.js?v=1.0.0"></script>
-  <script src="/static/app.js?v=1.2.6.3"></script>
+  <script src="/static/app.js?v=1.2.6.4"></script>
 </body>
 </html>
