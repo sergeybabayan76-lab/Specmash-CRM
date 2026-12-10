@@ -5340,7 +5340,7 @@ async function loadClientsListOptions() {
   }).join('');
 
   if (select) select.innerHTML = '<option value="">— Выберите клиента (или оставьте пустым) —</option>' + clientOptions;
-  if (eqClientSelect) eqClientSelect.innerHTML = `<option value="">— Без привязки / На балансе СТО —</option>` + clientOptions;
+  if (eqClientSelect && eqClientSelect.tagName === 'SELECT') eqClientSelect.innerHTML = `<option value="">— Без привязки / На балансе СТО —</option>` + clientOptions;
   if (taskClientSelect) taskClientSelect.innerHTML = `<option value="">Не привязан</option>` + clientOptions;
 }
 
@@ -7554,12 +7554,172 @@ function checkEquipmentDuplicate() {
   }
 }
 
+// EQUIPMENT OWNER (CLIENT) LIVE SEARCH PICKER
+function hideEquipmentClientSearchDropdown() {
+  const resultsDropdown = document.getElementById('equipment-client-search-results');
+  if (resultsDropdown) {
+    resultsDropdown.classList.add('hidden');
+  }
+}
+
+function clearEquipmentClientSearch() {
+  const hiddenInput = document.getElementById('equipment-client');
+  const searchInput = document.getElementById('equipment-client-search');
+  const clearBtn = document.getElementById('equipment-client-search-clear');
+  const resultsDropdown = document.getElementById('equipment-client-search-results');
+  const badge = document.getElementById('equipment-client-selected-badge');
+
+  if (hiddenInput) hiddenInput.value = '';
+  if (searchInput) searchInput.value = '';
+  if (clearBtn) clearBtn.classList.add('hidden');
+  if (resultsDropdown) {
+    resultsDropdown.classList.add('hidden');
+    resultsDropdown.innerHTML = '';
+  }
+  if (badge) badge.classList.add('hidden');
+}
+
+function selectEquipmentClient(clientId, fallbackName = '') {
+  const hiddenInput = document.getElementById('equipment-client');
+  const searchInput = document.getElementById('equipment-client-search');
+  const clearBtn = document.getElementById('equipment-client-search-clear');
+  const badge = document.getElementById('equipment-client-selected-badge');
+  const badgeText = document.getElementById('equipment-client-selected-text');
+
+  if (!clientId) {
+    clearEquipmentClientSearch();
+    return;
+  }
+
+  const client = (state.clients || []).find(c => Number(c.id) === Number(clientId));
+  if (hiddenInput) hiddenInput.value = String(clientId);
+
+  if (client) {
+    const label = client.company ? `${client.name} (${client.company})` : client.name;
+    if (searchInput) searchInput.value = label;
+    if (clearBtn) clearBtn.classList.remove('hidden');
+    if (badge && badgeText) {
+      const parts = [client.name];
+      if (client.company) parts.push(client.company);
+      if (client.phone) parts.push(client.phone);
+      if (client.inn) parts.push(`ИНН: ${client.inn}`);
+      badgeText.textContent = parts.join(' • ');
+      badge.classList.remove('hidden');
+    }
+  } else if (fallbackName) {
+    if (searchInput) searchInput.value = fallbackName;
+    if (clearBtn) clearBtn.classList.remove('hidden');
+    if (badge && badgeText) {
+      badgeText.textContent = fallbackName;
+      badge.classList.remove('hidden');
+    }
+  }
+
+  hideEquipmentClientSearchDropdown();
+  if (window.lucide) lucide.createIcons();
+}
+
+function handleEquipmentClientSearch(query, showOnEmpty = false) {
+  const hiddenInput = document.getElementById('equipment-client');
+  const clearBtn = document.getElementById('equipment-client-search-clear');
+  const resultsDropdown = document.getElementById('equipment-client-search-results');
+  const badge = document.getElementById('equipment-client-selected-badge');
+  if (!resultsDropdown) return;
+
+  const rawTrimmed = String(query || '').trim();
+  const q = rawTrimmed.toLowerCase();
+  const digits = q.replace(/\D/g, '');
+
+  if (clearBtn) clearBtn.classList.toggle('hidden', !rawTrimmed && !(hiddenInput && hiddenInput.value));
+
+  // If user edits the text so it no longer matches the currently selected client, clear selection until picked
+  if (hiddenInput && hiddenInput.value && !showOnEmpty) {
+    const curClient = (state.clients || []).find(c => Number(c.id) === Number(hiddenInput.value));
+    const curLabel = curClient ? (curClient.company ? `${curClient.name} (${curClient.company})` : curClient.name) : '';
+    if (rawTrimmed !== curLabel) {
+      hiddenInput.value = '';
+      if (badge) badge.classList.add('hidden');
+    }
+  }
+
+  if (!q && !showOnEmpty) {
+    hideEquipmentClientSearchDropdown();
+    return;
+  }
+
+  const allClients = Array.isArray(state.clients) ? state.clients : [];
+  const matches = !q
+    ? allClients.slice(0, 15)
+    : allClients.filter(c => {
+        const nameMatch = (c.name || '').toLowerCase().includes(q);
+        const companyMatch = (c.company || '').toLowerCase().includes(q);
+        const innMatch = (c.inn || '').toLowerCase().includes(q);
+        const secMatch = (c.secondary_contact || '').toLowerCase().includes(q);
+        const phoneDigits = (c.phone || '').replace(/\D/g, '');
+        const phoneMatch = digits.length >= 2 && phoneDigits.includes(digits);
+        const contactsMatch = Array.isArray(c.contacts) && c.contacts.some(ct =>
+          String(ct.name || '').toLowerCase().includes(q) ||
+          (digits.length >= 2 && String(ct.phone || '').replace(/\D/g, '').includes(digits))
+        );
+        return nameMatch || companyMatch || innMatch || secMatch || phoneMatch || contactsMatch;
+      });
+
+  const noOwnerOptionHtml = !q ? `
+    <div onclick="clearEquipmentClientSearch()" class="p-2.5 hover:bg-slate-50 cursor-pointer text-xs text-slate-600 font-medium flex items-center gap-2">
+      <i data-lucide="building-2" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+      <span>— Без привязки / На балансе СТО —</span>
+    </div>
+  ` : '';
+
+  let matchesHtml = '';
+  if (matches.length === 0) {
+    matchesHtml = `
+      <div class="p-3 text-center text-xs text-slate-500">
+        Клиенты по запросу «<b>${escapeHtml(rawTrimmed)}</b>» не найдены
+      </div>
+    `;
+  } else {
+    matchesHtml = matches.slice(0, 20).map(c => {
+      const isUnrel = isClientUnreliable(c);
+      const isPrio = isClientPriority(c);
+      const isSelected = hiddenInput && Number(hiddenInput.value) === Number(c.id);
+      return `
+        <div onclick="selectEquipmentClient(${c.id})" class="p-2.5 hover:bg-blue-50 cursor-pointer transition-colors group ${isSelected ? 'bg-emerald-50/70' : (isUnrel ? 'bg-rose-50/60' : (isPrio ? 'bg-amber-50/60' : ''))}">
+          <div class="flex items-center justify-between text-xs font-bold ${isUnrel ? 'text-rose-600 group-hover:text-rose-700' : (isPrio ? 'text-amber-800 group-hover:text-amber-900' : 'text-slate-800 group-hover:text-blue-700')} gap-2">
+            <span class="flex items-center gap-1.5 flex-wrap">${isPrio ? '⭐ ' : ''}${escapeHtml(c.name)} ${getClientPriorityBadgeHtml(c)}</span>
+            <span class="font-mono text-blue-600 font-semibold text-[11px] shrink-0">${escapeHtml(c.phone || '—')}</span>
+          </div>
+          <div class="text-[11px] ${isUnrel ? 'text-rose-500 font-medium' : (isPrio ? 'text-amber-700 font-medium' : 'text-slate-500')} flex items-center gap-2 mt-0.5 flex-wrap">
+            ${c.company ? `<span>${escapeHtml(c.company)}</span>` : '<span class="text-slate-400">Физлицо</span>'}
+            ${c.inn ? `<span class="font-mono text-slate-600 bg-slate-100 px-1 rounded">ИНН: ${escapeHtml(c.inn)}</span>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+    if (matches.length > 20) {
+      matchesHtml += `<div class="p-2 text-center text-[11px] text-slate-400 bg-slate-50">Показаны первые 20 из ${matches.length}. Уточните запрос для быстрого поиска.</div>`;
+    }
+  }
+
+  resultsDropdown.innerHTML = noOwnerOptionHtml + matchesHtml;
+  resultsDropdown.classList.remove('hidden');
+  if (window.lucide) lucide.createIcons();
+}
+
+document.addEventListener('click', (e) => {
+  const wrapper = document.getElementById('equipment-client-search-wrapper');
+  if (wrapper && !wrapper.contains(e.target)) {
+    hideEquipmentClientSearchDropdown();
+  }
+});
+
 // EQUIPMENT MODAL
 async function openEquipmentModal(eqId = null) {
   await loadClientsListOptions();
   const form = document.getElementById('form-equipment');
   form.reset();
   document.getElementById('equipment-id').value = '';
+  clearEquipmentClientSearch();
   document.getElementById('btn-delete-equipment').classList.add('hidden');
 
   // Clear duplicate warning
@@ -7587,7 +7747,11 @@ async function openEquipmentModal(eqId = null) {
     const eq = state.equipment.find(e => e.id == eqId);
     if (eq) {
       document.getElementById('equipment-id').value = eq.id;
-      document.getElementById('equipment-client').value = eq.client_id || '';
+      if (eq.client_id) {
+        selectEquipmentClient(eq.client_id, eq.client_name || '');
+      } else {
+        clearEquipmentClientSearch();
+      }
       document.getElementById('equipment-name').value = eq.name;
       document.getElementById('equipment-category').value = eq.category;
       document.getElementById('equipment-status').value = eq.status;
@@ -7619,8 +7783,28 @@ async function openEquipmentModal(eqId = null) {
 async function saveEquipment(e) {
   e.preventDefault();
   const eqId = document.getElementById('equipment-id').value;
+  let selectedClientId = parseInt(document.getElementById('equipment-client').value, 10) || null;
+  const typedOwnerText = (document.getElementById('equipment-client-search')?.value || '').trim();
+  if (!selectedClientId && typedOwnerText) {
+    const qLow = typedOwnerText.toLowerCase();
+    const exactClient = (state.clients || []).find(c => {
+      const fullLabel = c.company ? `${c.name} (${c.company})` : c.name;
+      return (c.name || '').trim().toLowerCase() === qLow ||
+             (c.company || '').trim().toLowerCase() === qLow ||
+             fullLabel.trim().toLowerCase() === qLow;
+    });
+    if (exactClient) {
+      selectedClientId = Number(exactClient.id);
+      selectEquipmentClient(selectedClientId);
+    } else {
+      showToast('Выберите владельца из выпадающего списка поиска или очистите поле «Владелец (Клиент)»', 'error');
+      document.getElementById('equipment-client-search')?.focus();
+      handleEquipmentClientSearch(typedOwnerText, true);
+      return;
+    }
+  }
   const payload = {
-    client_id: parseInt(document.getElementById('equipment-client').value) || null,
+    client_id: selectedClientId,
     name: document.getElementById('equipment-name').value.trim(),
     category: document.getElementById('equipment-category').value,
     status: document.getElementById('equipment-status').value,
