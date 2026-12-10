@@ -13,9 +13,9 @@ import base64
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 
-from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Form, Response, WebSocket, WebSocketDisconnect, Header
+from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Form, Response, Request, WebSocket, WebSocketDisconnect, Header
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse
+from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -48,6 +48,26 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.middleware("http")
+async def enforce_blocked_users_middleware(request: Request, call_next):
+    path = request.url.path or ""
+    if request.method != "OPTIONS" and path.startswith("/api/") and path not in ("/api/auth/login", "/api/health"):
+        raw_uid = (request.headers.get("x-user-id") or "").strip()
+        if raw_uid.isdigit() and database.is_user_blocked(int(raw_uid)):
+            online_users.pop(raw_uid, None)
+            raw_uname = (request.headers.get("x-user-name") or "").strip().lower()
+            if raw_uname:
+                online_users.pop(raw_uname, None)
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "Ваш доступ к программе заблокирован администратором",
+                    "code": "USER_BLOCKED",
+                    "blocked": True,
+                },
+            )
+    return await call_next(request)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -91,6 +111,18 @@ manager = KanbanConnectionManager()
 @app.websocket("/ws/kanban")
 async def websocket_kanban_endpoint(websocket: WebSocket, user_id: Optional[str] = None, username: Optional[str] = None):
     await manager.connect(websocket)
+    if user_id and str(user_id).strip().isdigit() and database.is_user_blocked(int(str(user_id).strip()), force_refresh=True):
+        try:
+            await websocket.send_json({
+                "type": "user_blocked",
+                "user_id": int(str(user_id).strip()),
+                "detail": "Ваш доступ к программе заблокирован администратором",
+            })
+            await websocket.close(code=4003)
+        except Exception:
+            pass
+        manager.disconnect(websocket)
+        return
     now = time.time()
     if user_id:
         online_users[str(user_id)] = now
@@ -104,6 +136,17 @@ async def websocket_kanban_endpoint(websocket: WebSocket, user_id: Optional[str]
                 now = time.time()
                 m_uid = msg.get("user_id") or user_id
                 m_uname = (msg.get("username") or username or "").lower().strip()
+                if m_uid and str(m_uid).strip().isdigit() and database.is_user_blocked(int(str(m_uid).strip())):
+                    online_users.pop(str(m_uid).strip(), None)
+                    if m_uname:
+                        online_users.pop(m_uname, None)
+                    await websocket.send_json({
+                        "type": "user_blocked",
+                        "user_id": int(str(m_uid).strip()),
+                        "detail": "Ваш доступ к программе заблокирован администратором",
+                    })
+                    await websocket.close(code=4003)
+                    break
                 if m_uid:
                     online_users[str(m_uid)] = now
                 if m_uname:
@@ -141,11 +184,24 @@ def user_heartbeat(
     now = time.time()
     uid = str(payload.user_id) if (payload and payload.user_id) else (str(x_user_id) if x_user_id else None)
     uname = ((payload.username if (payload and payload.username) else x_username) or "").strip().lower()
+    if uid and uid.isdigit() and database.is_user_blocked(int(uid), force_refresh=True):
+        online_users.pop(uid, None)
+        if uname:
+            online_users.pop(uname, None)
+        return JSONResponse(
+            status_code=403,
+            content={
+                "status": "blocked",
+                "blocked": True,
+                "code": "USER_BLOCKED",
+                "detail": "Ваш доступ к программе заблокирован администратором",
+            },
+        )
     if uid:
         online_users[uid] = now
     if uname:
         online_users[uname] = now
-    return {"status": "ok", "timestamp": now}
+    return {"status": "ok", "blocked": False, "timestamp": now}
 
 @app.get("/api/users/online")
 def get_online_users():
@@ -365,6 +421,12 @@ def login(req: LoginRequest):
     if not database.verify_password(req.password, user["password_hash"], user["salt"]):
         raise HTTPException(status_code=401, detail="Неверный логин или пароль")
 
+    if user.get("is_blocked"):
+        raise HTTPException(
+            status_code=403,
+            detail="Ваш доступ к программе заблокирован администратором. Обратитесь к руководителю."
+        )
+
     user_perms = database.get_user_permissions(user["id"], user["role"])
     return {
         "id": user["id"],
@@ -372,6 +434,8 @@ def login(req: LoginRequest):
         "full_name": user["full_name"],
         "role": user["role"],
         "phone": user.get("phone") or "",
+        "is_blocked": False,
+        "is_protected": bool(user.get("is_protected")),
         "permissions": user_perms
     }
 
@@ -383,7 +447,7 @@ def list_users():
         uid = str(u.get("id"))
         uname = (u.get("username") or "").lower().strip()
         last_seen = max(online_users.get(uid, 0), online_users.get(uname, 0))
-        u["is_online"] = (now - last_seen) <= ONLINE_TIMEOUT_SECONDS
+        u["is_online"] = False if u.get("is_blocked") else ((now - last_seen) <= ONLINE_TIMEOUT_SECONDS)
         u["last_seen"] = int(last_seen)
     return users
 
@@ -438,6 +502,65 @@ def update_user(user_id: int, u: UserUpdate, x_user_role: Optional[str] = Header
         return database.update_user(user_id, u.model_dump())
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+class UserBlockRequest(BaseModel):
+    blocked: Optional[bool] = None
+
+@app.post("/api/users/{user_id}/block")
+async def toggle_user_block(
+    user_id: int,
+    req: Optional[UserBlockRequest] = None,
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+    x_user_id: Optional[str] = Header(None, alias="X-User-Id"),
+    role: Optional[str] = None,
+):
+    effective_role = check_effective_role(x_user_role, role)
+    if effective_role and effective_role != "admin":
+        raise HTTPException(status_code=403, detail="Блокировка сотрудников доступна исключительно Администратору")
+
+    actor_uid = check_effective_user_id(x_user_id)
+    if actor_uid is not None and int(actor_uid) == int(user_id):
+        raise HTTPException(status_code=400, detail="Нельзя заблокировать собственную учетную запись")
+
+    if req is not None and req.blocked is not None:
+        target_blocked = bool(req.blocked)
+    else:
+        target_blocked = not database.is_user_blocked(user_id, force_refresh=True)
+
+    try:
+        result = database.set_user_blocked(user_id, target_blocked)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    uname = (result.get("username") or "").strip().lower()
+    if target_blocked:
+        online_users.pop(str(user_id), None)
+        if uname:
+            online_users.pop(uname, None)
+        try:
+            await manager.broadcast({
+                "type": "user_blocked",
+                "user_id": int(user_id),
+                "username": uname,
+                "detail": "Ваш доступ к программе заблокирован администратором",
+            })
+        except Exception:
+            pass
+    else:
+        try:
+            await manager.broadcast({
+                "type": "user_unblocked",
+                "user_id": int(user_id),
+                "username": uname,
+            })
+        except Exception:
+            pass
+
+    return result
 
 @app.delete("/api/users/{user_id}")
 @app.post("/api/users/{user_id}/delete")

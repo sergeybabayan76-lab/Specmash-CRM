@@ -1,4 +1,47 @@
 
+// Global fetch interceptor: attaches X-User-Id / X-User-Name / X-User-Role on /api/ calls
+// and immediately logs out the user if the backend signals USER_BLOCKED (HTTP 403).
+(function installBlockedUserFetchGuard() {
+  if (typeof window === 'undefined' || typeof window.fetch !== 'function' || window.__specmashFetchGuardInstalled) return;
+  window.__specmashFetchGuardInstalled = true;
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async function guardedFetch(input, init = {}) {
+    let urlStr = '';
+    if (typeof input === 'string') urlStr = input;
+    else if (input && typeof input.url === 'string') urlStr = input.url;
+
+    const isApiCall = urlStr.startsWith('/api/') || urlStr.includes('/api/');
+    const isLoginCall = urlStr.includes('/api/auth/login');
+    let nextInit = init;
+
+    if (isApiCall && !isLoginCall && typeof state !== 'undefined' && state && state.currentUser && state.currentUser.id) {
+      const headers = new Headers(
+        (init && init.headers) ? init.headers : (input instanceof Request ? input.headers : undefined)
+      );
+      if (!headers.has('X-User-Id')) headers.set('X-User-Id', String(state.currentUser.id));
+      if (!headers.has('X-User-Name') && state.currentUser.username) headers.set('X-User-Name', String(state.currentUser.username));
+      if (!headers.has('X-User-Role') && state.currentUser.role) headers.set('X-User-Role', String(state.currentUser.role));
+      nextInit = { ...init, headers };
+    }
+
+    const response = await nativeFetch(input, nextInit);
+
+    if (isApiCall && !isLoginCall && response.status === 403) {
+      try {
+        const cloned = response.clone();
+        const body = await cloned.json().catch(() => null);
+        if (body && (body.code === 'USER_BLOCKED' || body.blocked === true)) {
+          if (typeof forceLogoutBlockedUser === 'function') {
+            forceLogoutBlockedUser(body.detail || 'Ваш доступ к программе заблокирован администратором');
+          }
+        }
+      } catch (e) {}
+    }
+
+    return response;
+  };
+}());
+
 function updateSidebarCounters(data = null) {
   // 1. Deals counts (Заказ-наряды СТО, Продажа запчастей, Отдел продаж)
   const badgeKanban = document.getElementById('badge-kanban-count');
@@ -243,6 +286,21 @@ function handleIncomingRealtimeMessage(msg) {
     handleRemoteDealDeleted(msg.deal_id);
   } else if (msg.type === 'deal_parts_updated') {
     loadDeals();
+  } else if (msg.type === 'user_blocked') {
+    const blockedId = msg.user_id != null ? Number(msg.user_id) : null;
+    const blockedUname = String(msg.username || '').trim().toLowerCase();
+    if (state.currentUser && (
+      (blockedId !== null && Number(state.currentUser.id) === blockedId) ||
+      (blockedUname && String(state.currentUser.username || '').trim().toLowerCase() === blockedUname)
+    )) {
+      forceLogoutBlockedUser(msg.detail || 'Ваш доступ к программе заблокирован администратором');
+    } else if (state.currentTab === 'users') {
+      loadUsers();
+    }
+  } else if (msg.type === 'user_unblocked') {
+    if (state.currentTab === 'users') {
+      loadUsers();
+    }
   }
 }
 
@@ -527,7 +585,7 @@ function showToast(message, type = 'success') {
 async function sendHeartbeat() {
   if (!state.currentUser || !state.currentUser.id) return;
   try {
-    await fetch('/api/users/heartbeat', {
+    const res = await fetch('/api/users/heartbeat', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -539,13 +597,19 @@ async function sendHeartbeat() {
         username: state.currentUser.username
       })
     });
+    if (res.status === 403) {
+      const data = await res.json().catch(() => ({}));
+      if (data.blocked || data.code === 'USER_BLOCKED') {
+        forceLogoutBlockedUser(data.detail || 'Ваш доступ к программе заблокирован администратором');
+      }
+    }
   } catch (e) {}
 }
 
 function startHeartbeat() {
   sendHeartbeat();
   if (window._heartbeatTimer) clearInterval(window._heartbeatTimer);
-  window._heartbeatTimer = setInterval(sendHeartbeat, 15000);
+  window._heartbeatTimer = setInterval(sendHeartbeat, 10000);
 }
 
 function stopHeartbeat() {
@@ -722,8 +786,11 @@ async function initAuth() {
     return;
   }
 
-  // Fetch latest permissions set by Administrator in PostgreSQL
+  // Fetch latest permissions set by Administrator in PostgreSQL (also verifies user is not blocked)
   await refreshCurrentUserPermissions();
+  if (!state.currentUser || !state.currentUser.id) {
+    return;
+  }
 
   showAppLayout();
   applyUserPermissions();
@@ -843,12 +910,35 @@ async function handleAuthScreenLogin(e) {
 
 function handleLogout() {
   stopHeartbeat();
+  if (fastApiWs) {
+    try { fastApiWs.close(); } catch (e) {}
+    fastApiWs = null;
+  }
   state.currentUser = null;
   localStorage.removeItem('specmash_current_user');
   crmStore.cache = {};
   closeUserDropdown();
   showAuthScreen();
   showToast('Вы вышли из системы СТО Спецмаш');
+}
+
+function forceLogoutBlockedUser(message = 'Ваш доступ к программе заблокирован администратором') {
+  const hadSession = Boolean(state.currentUser && state.currentUser.id);
+  stopHeartbeat();
+  if (fastApiWs) {
+    try { fastApiWs.close(); } catch (e) {}
+    fastApiWs = null;
+  }
+  state.currentUser = null;
+  localStorage.removeItem('specmash_current_user');
+  crmStore.cache = {};
+  closeUserDropdown();
+  document.querySelectorAll('.modal-overlay').forEach(m => m.classList.add('hidden'));
+  showAuthScreen();
+  showAuthError(message);
+  if (hadSession) {
+    showToast(message, 'error');
+  }
 }
 
 function toggleUserDropdown(event) {
@@ -4267,6 +4357,10 @@ async function loadUsers() {
     if (state.currentUser && state.currentUser.id && Array.isArray(state.users)) {
       const freshSelf = state.users.find(u => Number(u.id) === Number(state.currentUser.id) || (u.username && u.username.toLowerCase() === state.currentUser.username?.toLowerCase()));
       if (freshSelf) {
+        if (freshSelf.is_blocked && !isProtectedUserJS(freshSelf)) {
+          forceLogoutBlockedUser('Ваш доступ к программе заблокирован администратором');
+          return;
+        }
         const prevPermsJson = JSON.stringify(state.currentUser.permissions || {});
         const nextPermsJson = freshSelf.permissions ? JSON.stringify(freshSelf.permissions) : prevPermsJson;
         if (freshSelf.full_name !== state.currentUser.full_name || freshSelf.role !== state.currentUser.role || prevPermsJson !== nextPermsJson) {
@@ -4299,6 +4393,52 @@ async function loadUsers() {
   }
 }
 
+function isProtectedUserJS(u) {
+  if (!u) return false;
+  if (u.is_protected === true) return true;
+  const raw = String(u.full_name || '').trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ');
+  if (!raw) return false;
+  return raw.includes('сергей бабаян') || raw.includes('бабаян сергей') || (raw.includes('сергей') && raw.includes('бабаян'));
+}
+
+async function toggleUserBlock(userId, blockState) {
+  const userObj = (state.users || []).find(u => Number(u.id) === Number(userId));
+  if (userObj && isProtectedUserJS(userObj)) {
+    showToast('Сотрудника «Сергей Бабаян» нельзя заблокировать', 'error');
+    return;
+  }
+  const displayName = userObj ? (userObj.full_name || userObj.username) : `#${userId}`;
+  const confirmMsg = blockState
+    ? `Заблокировать сотрудника «${displayName}»?\n\nОн будет автоматически отключен от программы и не сможет выполнять никаких действий до разблокировки.`
+    : `Разблокировать доступ сотрудника «${displayName}»?`;
+  if (!confirm(confirmMsg)) return;
+
+  try {
+    const res = await fetch(`/api/users/${encodeURIComponent(userId)}/block`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Role': state.currentUser?.role || '',
+        'X-User-Id': state.currentUser?.id ? String(state.currentUser.id) : ''
+      },
+      body: JSON.stringify({ blocked: Boolean(blockState) })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || data.message || 'Не удалось изменить статус блокировки');
+
+    if (userObj) {
+      userObj.is_blocked = Boolean(data.is_blocked);
+      if (userObj.is_blocked) userObj.is_online = false;
+      crmStore.saveItem('users', userObj);
+    }
+    renderUsersTable();
+    showToast(data.message || (blockState ? 'Сотрудник заблокирован' : 'Сотрудник разблокирован'), blockState ? 'info' : 'success');
+    await loadUsers();
+  } catch (err) {
+    showToast(err.message || 'Ошибка при изменении блокировки', 'error');
+  }
+}
+
 function renderUsersTable() {
   const tbody = document.getElementById('users-table-body');
   if (!tbody) return;
@@ -4310,18 +4450,28 @@ function renderUsersTable() {
 
   tbody.innerHTML = state.users.map(u => {
     const roleInfo = ROLE_DEFINITIONS[u.role] || { label: u.role, badge: 'bg-slate-100 text-slate-700', icon: '👤' };
-    const isCurrent = state.currentUser && state.currentUser.id === u.id;
-    const isOnline = isCurrent || u.is_online === true;
-    const statusBadge = isOnline
-      ? '<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 shadow-xs"><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> В сети</span>'
-      : '<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-normal text-slate-400 bg-slate-50 border border-slate-200"><span class="w-2 h-2 rounded-full bg-slate-300"></span> Не в сети</span>';
+    const isCurrent = state.currentUser && Number(state.currentUser.id) === Number(u.id);
+    const isProtected = isProtectedUserJS(u);
+    const isBlocked = Boolean(u.is_blocked) && !isProtected;
+    const isOnline = !isBlocked && (isCurrent || u.is_online === true);
+    const statusBadge = isBlocked
+      ? '<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-700 border border-rose-300 shadow-xs"><i data-lucide="lock" class="w-3 h-3"></i> Заблокирован</span>'
+      : (isOnline
+        ? '<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 shadow-xs"><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> В сети</span>'
+        : '<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-normal text-slate-400 bg-slate-50 border border-slate-200"><span class="w-2 h-2 rounded-full bg-slate-300"></span> Не в сети</span>');
+
+    const blockBtnHtml = (state.currentUser?.role === 'admin' && !isProtected && !isCurrent)
+      ? (isBlocked
+        ? `<button onclick="toggleUserBlock(${u.id}, false)" class="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg transition-colors align-middle mr-1" title="Разблокировать сотрудника"><i data-lucide="unlock" class="w-3.5 h-3.5"></i><span>Разблокировать</span></button>`
+        : `<button onclick="toggleUserBlock(${u.id}, true)" class="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-300 rounded-lg transition-colors align-middle mr-1" title="Заблокировать сотрудника и немедленно завершить его сессию"><i data-lucide="ban" class="w-3.5 h-3.5"></i><span>Заблокировать</span></button>`)
+      : '';
 
     return `
-      <tr class="hover:bg-slate-50/80 transition-colors">
+      <tr class="${isBlocked ? 'bg-rose-50/40' : ''} hover:bg-slate-50/80 transition-colors">
         <td class="p-3.5">
-          <div class="font-bold text-slate-800 text-sm flex items-center gap-2">
-            <span class="w-2.5 h-2.5 rounded-full ${isOnline ? 'bg-emerald-500 ring-2 ring-emerald-200 animate-pulse' : 'bg-slate-300'}" title="${isOnline ? 'В сети' : 'Не в сети'}"></span>
-            <span>${u.full_name}</span>
+          <div class="font-bold ${isBlocked ? 'text-rose-700' : 'text-slate-800'} text-sm flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full ${isBlocked ? 'bg-rose-500' : (isOnline ? 'bg-emerald-500 ring-2 ring-emerald-200 animate-pulse' : 'bg-slate-300')}" title="${isBlocked ? 'Заблокирован' : (isOnline ? 'В сети' : 'Не в сети')}"></span>
+            <span class="${isBlocked ? 'line-through decoration-rose-400' : ''}">${u.full_name}</span>
             ${isCurrent ? '<span class="text-[10px] px-1.5 py-0.2 rounded bg-blue-100 text-blue-700 font-semibold font-mono">ВЫ</span>' : ''}
           </div>
         </td>
@@ -4344,15 +4494,16 @@ function renderUsersTable() {
           ${formatDate(u.created_at)}
         </td>
         <td class="p-3.5 text-right space-x-1 whitespace-nowrap">
+          ${blockBtnHtml}
           ${(state.currentUser?.role === 'admin') ? `
-          <button onclick="openPermissionsModal(${u.id})" class="p-1.5 text-purple-600 hover:text-purple-800 hover:bg-purple-50 rounded" title="Настроить права доступа сотрудника">
+          <button onclick="openPermissionsModal(${u.id})" class="p-1.5 text-purple-600 hover:text-purple-800 hover:bg-purple-50 rounded align-middle" title="Настроить права доступа сотрудника">
             <i data-lucide="shield-check" class="w-4 h-4"></i>
           </button>` : ''}
-          <button onclick="openUserModal(${u.id})" class="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded" title="Редактировать сотрудника">
+          <button onclick="openUserModal(${u.id})" class="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded align-middle" title="Редактировать сотрудника">
             <i data-lucide="edit-3" class="w-4 h-4"></i>
           </button>
-          ${!isCurrent ? `
-          <button onclick="deleteUser('${u.id || u.username}')" class="p-1.5 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded" title="Удалить сотрудника">
+          ${!isCurrent && !isProtected ? `
+          <button onclick="deleteUser('${u.id || u.username}')" class="p-1.5 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded align-middle" title="Удалить сотрудника">
             <i data-lucide="trash-2" class="w-4 h-4"></i>
           </button>` : ''}
         </td>

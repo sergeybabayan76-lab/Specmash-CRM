@@ -4,6 +4,7 @@ import os
 import json
 import hashlib
 import secrets
+import time
 from datetime import datetime
 from decimal import Decimal
 import re
@@ -452,6 +453,101 @@ def get_next_id(client: LocalDatabaseClient, table: str) -> int:
 
 # ==================== USERS & AUTH ====================
 
+_blocked_users_cache: Optional[set] = None
+_blocked_users_cache_ts: float = 0.0
+_BLOCKED_CACHE_TTL = 2.0
+
+def is_protected_user(user: Optional[Dict[str, Any]]) -> bool:
+    if not user or not isinstance(user, dict):
+        return False
+    raw_name = str(user.get("full_name") or "").strip().lower().replace("ё", "е")
+    norm_name = re.sub(r"\s+", " ", raw_name)
+    if not norm_name:
+        return False
+    if "сергей бабаян" in norm_name or "бабаян сергей" in norm_name:
+        return True
+    return ("сергей" in norm_name) and ("бабаян" in norm_name)
+
+def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
+    if not DATABASE_READY:
+        return None
+    with get_database_client() as client:
+        r = client.get("/users", params={"id": f"eq.{int(user_id)}", "limit": "1"})
+        users = r.json() if r.status_code == 200 else []
+        if users and isinstance(users, list) and len(users) > 0:
+            u = users[0]
+            protected = is_protected_user(u)
+            u["is_protected"] = protected
+            u["is_blocked"] = False if protected else is_user_blocked(int(u["id"]))
+            return u
+    return None
+
+def get_blocked_user_ids(force_refresh: bool = False) -> set:
+    global _blocked_users_cache, _blocked_users_cache_ts
+    now = time.time()
+    if (not force_refresh) and (_blocked_users_cache is not None) and ((now - _blocked_users_cache_ts) < _BLOCKED_CACHE_TTL):
+        return set(_blocked_users_cache)
+    if not DATABASE_READY:
+        return set()
+    blocked_ids = set()
+    try:
+        with get_database_client() as client:
+            sr = client.get("/settings", params={"select": "key,value"})
+            if sr.status_code == 200:
+                for item in sr.json() or []:
+                    k = str(item.get("key") or "")
+                    if k.startswith("user_blocked_"):
+                        uid_part = k[len("user_blocked_"):]
+                        val = str(item.get("value") or "").strip().lower()
+                        if uid_part.isdigit() and val in ("1", "true", "yes"):
+                            blocked_ids.add(int(uid_part))
+        _blocked_users_cache = set(blocked_ids)
+        _blocked_users_cache_ts = now
+    except Exception:
+        if _blocked_users_cache is not None:
+            return set(_blocked_users_cache)
+    return blocked_ids
+
+def is_user_blocked(user_id: Optional[int], force_refresh: bool = False) -> bool:
+    if user_id is None:
+        return False
+    try:
+        uid = int(user_id)
+    except Exception:
+        return False
+    if uid <= 0:
+        return False
+    return uid in get_blocked_user_ids(force_refresh=force_refresh)
+
+def set_user_blocked(user_id: int, is_blocked: bool) -> Dict[str, Any]:
+    global _blocked_users_cache, _blocked_users_cache_ts
+    uid = int(user_id)
+    user = get_user_by_id(uid)
+    if not user:
+        raise KeyError("Сотрудник не найден")
+    if is_blocked and is_protected_user(user):
+        raise ValueError("Сотрудника «Сергей Бабаян» нельзя заблокировать")
+
+    flag = bool(is_blocked)
+    save_setting(f"user_blocked_{uid}", "1" if flag else "0")
+
+    current_cache = set(_blocked_users_cache) if _blocked_users_cache is not None else get_blocked_user_ids(force_refresh=True)
+    if flag:
+        current_cache.add(uid)
+    else:
+        current_cache.discard(uid)
+    _blocked_users_cache = current_cache
+    _blocked_users_cache_ts = time.time()
+
+    full_name = user.get("full_name") or user.get("username") or f"ID {uid}"
+    return {
+        "id": uid,
+        "username": user.get("username") or "",
+        "full_name": full_name,
+        "is_blocked": flag,
+        "message": f"Доступ сотрудника «{full_name}» заблокирован" if flag else f"Доступ сотрудника «{full_name}» разблокирован",
+    }
+
 def get_user_by_username(username: str) -> Optional[Dict[str, Any]]:
     if not DATABASE_READY:
         return None
@@ -459,7 +555,11 @@ def get_user_by_username(username: str) -> Optional[Dict[str, Any]]:
         r = client.get("/users", params={"username": f"ilike.{username.strip()}", "limit": "1"})
         users = r.json()
         if users and isinstance(users, list) and len(users) > 0:
-            return users[0]
+            u = users[0]
+            protected = is_protected_user(u)
+            u["is_protected"] = protected
+            u["is_blocked"] = False if protected else is_user_blocked(u.get("id"), force_refresh=True)
+            return u
     return None
 
 def list_users() -> List[Dict[str, Any]]:
@@ -469,6 +569,7 @@ def list_users() -> List[Dict[str, Any]]:
         r = client.get("/users", params={"select": "id,username,full_name,role,phone,created_at", "order": "id.asc"})
         users = r.json() if r.status_code == 200 else []
         perms_by_key: Dict[str, Any] = {}
+        blocked_ids = set()
         try:
             sr = client.get("/settings", params={"select": "*"})
             if sr.status_code == 200:
@@ -476,8 +577,16 @@ def list_users() -> List[Dict[str, Any]]:
                     k = str(item.get("key") or "")
                     if k.startswith("user_perms_"):
                         perms_by_key[k] = item.get("value")
+                    elif k.startswith("user_blocked_"):
+                        uid_part = k[len("user_blocked_"):]
+                        val = str(item.get("value") or "").strip().lower()
+                        if uid_part.isdigit() and val in ("1", "true", "yes"):
+                            blocked_ids.add(int(uid_part))
         except Exception:
             pass
+        global _blocked_users_cache, _blocked_users_cache_ts
+        _blocked_users_cache = set(blocked_ids)
+        _blocked_users_cache_ts = time.time()
         for u in users:
             uid = u.get("id")
             urole = u.get("role") or "mechanic"
@@ -495,7 +604,10 @@ def list_users() -> List[Dict[str, Any]]:
             if urole == "admin":
                 for pk in base_p:
                     base_p[pk] = True
+            protected = is_protected_user(u)
             u["permissions"] = base_p
+            u["is_protected"] = protected
+            u["is_blocked"] = False if protected else (int(uid) in blocked_ids if uid is not None else False)
         return users
 
 def create_user(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -568,8 +680,11 @@ def update_user(user_id: int, data: Dict[str, Any]) -> Dict[str, Any]:
         return {"id": user_id, "message": "Сотрудник обновлен"}
 
 def delete_user(user_id: int) -> Dict[str, Any]:
+    global _blocked_users_cache
     with get_database_client() as client:
         r = client.delete(f"/users?id=eq.{user_id}")
+        if _blocked_users_cache is not None:
+            _blocked_users_cache.discard(int(user_id))
         return {"id": user_id, "message": "Сотрудник удален"}
 
 # ==================== SETTINGS ====================
