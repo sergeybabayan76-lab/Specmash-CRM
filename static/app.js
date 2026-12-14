@@ -1810,13 +1810,24 @@ async function loadDashboard() {
 
     updateDashboardPeriodUI(data.available_years);
 
-    // Header stats (AMD)
-    document.getElementById('header-revenue').textContent = formatMoney(data.total_revenue);
+    // Header stats (separated by currency: AMD / USD / EUR)
+    const totalRevFormatted = data.total_revenue_by_currency
+      ? formatMultiCurrencyBreakdown(data.total_revenue_by_currency)
+      : formatMoney(data.total_revenue);
+    const totalProfitFormatted = data.net_profit_by_currency
+      ? formatMultiCurrencyBreakdown(data.net_profit_by_currency)
+      : formatMoney(data.net_profit);
+    document.getElementById('header-revenue').textContent = totalRevFormatted;
     document.getElementById('header-active-deals').textContent = `${data.active_deals_count} нарядов`;
 
-    // Cards (AMD)
-    document.getElementById('stat-revenue').textContent = formatMoney(data.total_revenue);
-    document.getElementById('stat-profit').textContent = formatMoney(data.net_profit);
+    // Cards: Total Revenue grouped strictly by matching currency (like "Выручка: Вся спецтехника")
+    document.getElementById('stat-revenue').textContent = totalRevFormatted;
+    const revCurrBreakdownEl = document.getElementById('stat-revenue-currency-breakdown');
+    if (revCurrBreakdownEl) {
+      const tbc = data.total_revenue_by_currency || { AMD: data.total_revenue || 0, USD: 0, EUR: 0 };
+      revCurrBreakdownEl.textContent = `AMD: ${new Intl.NumberFormat('ru-RU').format(Math.round(tbc.AMD || 0))} • USD: ${new Intl.NumberFormat('ru-RU').format(Math.round(tbc.USD || 0))} • EUR: ${new Intl.NumberFormat('ru-RU').format(Math.round(tbc.EUR || 0))}`;
+    }
+    document.getElementById('stat-profit').textContent = totalProfitFormatted;
     document.getElementById('stat-margin').textContent = `${data.margin_percent}% маржа`;
 
     // Parts Sales Revenue Metrics (Requirement #2)
@@ -1851,7 +1862,9 @@ async function loadDashboard() {
     }
 
     document.getElementById('stat-active-deals').textContent = data.active_deals_count;
-    document.getElementById('stat-active-volume').textContent = formatMoney(data.active_deals_volume);
+    document.getElementById('stat-active-volume').textContent = data.active_volume_by_currency
+      ? formatMultiCurrencyBreakdown(data.active_volume_by_currency)
+      : formatMoney(data.active_deals_volume);
     const completedCountEl = document.getElementById('stat-completed-deals-count');
     if (completedCountEl) {
       completedCountEl.textContent = data.completed_count || 0;
@@ -1898,16 +1911,19 @@ async function loadDashboard() {
 }
 
 function formatMultiCurrencyBreakdown(byCurr) {
-  if (!byCurr || typeof byCurr !== 'object') return 'AMD: 0';
+  if (!byCurr || typeof byCurr !== 'object') return '0 AMD';
+  const amd = Number(byCurr.AMD || 0);
+  const usd = Number(byCurr.USD || 0);
+  const eur = Number(byCurr.EUR || 0);
   const parts = [];
-  if (Number(byCurr.AMD || 0) > 0 || (Number(byCurr.USD || 0) === 0 && Number(byCurr.EUR || 0) === 0)) {
-    parts.push(formatMoney(byCurr.AMD || 0, 'AMD'));
+  if (Math.abs(amd) > 0 || (Math.abs(usd) === 0 && Math.abs(eur) === 0)) {
+    parts.push(formatMoney(amd, 'AMD'));
   }
-  if (Number(byCurr.USD || 0) > 0) {
-    parts.push(formatMoney(byCurr.USD || 0, 'USD'));
+  if (Math.abs(usd) > 0) {
+    parts.push(formatMoney(usd, 'USD'));
   }
-  if (Number(byCurr.EUR || 0) > 0) {
-    parts.push(formatMoney(byCurr.EUR || 0, 'EUR'));
+  if (Math.abs(eur) > 0) {
+    parts.push(formatMoney(eur, 'EUR'));
   }
   return parts.join(' + ');
 }

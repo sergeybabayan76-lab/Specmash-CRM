@@ -2991,7 +2991,11 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
     if not DATABASE_READY:
         return {
             "total_revenue": 0,
+            "total_revenue_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
+            "total_cost_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
             "net_profit": 0,
+            "net_profit_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
+            "active_volume_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
             "margin_percent": 0,
             "active_deals_count": 0,
             "total_clients": 0,
@@ -3213,6 +3217,32 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
         total_rev = service_rev + parts_rev + sales_rev
         total_cost = service_cost + parts_cost + sales_cost
         net_profit = total_rev - total_cost
+
+        # Aggregate total revenue, cost, profit, and active pipeline strictly by matching currency (AMD / USD / EUR)
+        total_revenue_by_currency: Dict[str, float] = {"AMD": 0.0, "USD": 0.0, "EUR": 0.0}
+        total_cost_by_currency: Dict[str, float] = {"AMD": 0.0, "USD": 0.0, "EUR": 0.0}
+        net_profit_by_currency: Dict[str, float] = {"AMD": 0.0, "USD": 0.0, "EUR": 0.0}
+        for d in completed:
+            curr = (d.get("currency") or "AMD").upper()
+            if curr not in total_revenue_by_currency:
+                curr = "AMD"
+            amt = _to_float(d.get("amount"), 0.0)
+            cst = _to_float(d.get("cost"), 0.0)
+            total_revenue_by_currency[curr] += amt
+            total_cost_by_currency[curr] += cst
+            net_profit_by_currency[curr] += (amt - cst)
+
+        active_volume_by_currency: Dict[str, float] = {"AMD": 0.0, "USD": 0.0, "EUR": 0.0}
+        for d in active:
+            curr = (d.get("currency") or "AMD").upper()
+            if curr not in active_volume_by_currency:
+                curr = "AMD"
+            active_volume_by_currency[curr] += _to_float(d.get("amount"), 0.0)
+
+        total_revenue_by_currency = {k: round(v, 2) for k, v in total_revenue_by_currency.items()}
+        total_cost_by_currency = {k: round(v, 2) for k, v in total_cost_by_currency.items()}
+        net_profit_by_currency = {k: round(v, 2) for k, v in net_profit_by_currency.items()}
+        active_volume_by_currency = {k: round(v, 2) for k, v in active_volume_by_currency.items()}
 
         # Warehouse parts
         parts = client.get("/parts", params={"select": "*"}).json() or []
@@ -3518,8 +3548,12 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
 
         return {
             "total_revenue": round(total_rev, 2),
+            "total_revenue_by_currency": total_revenue_by_currency,
             "total_cost": round(total_cost, 2),
+            "total_cost_by_currency": total_cost_by_currency,
             "net_profit": round(net_profit, 2),
+            "net_profit_by_currency": net_profit_by_currency,
+            "active_volume_by_currency": active_volume_by_currency,
             "margin_percent": round((net_profit / total_rev * 100), 1) if total_rev > 0 else 0,
 
             # Parts Sales revenue metrics
