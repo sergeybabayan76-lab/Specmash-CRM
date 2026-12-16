@@ -4008,3 +4008,276 @@ def save_whatsapp_log(entry: Dict[str, Any]) -> None:
     logs.insert(0, entry)
     logs = logs[:100]
     save_setting("whatsapp_logs_json", json.dumps(logs, ensure_ascii=False))
+
+# ==================== SALES OVERDUE REMINDERS (>90 DAYS BEFORE "В банке") ====================
+
+SALES_PRE_BANK_STAGES = ("new", "selection", "estimate")
+SALES_STAGE_LABELS = {
+    "new": "Новая сделка",
+    "selection": "Подбор спецтехники",
+    "estimate": "Коммерческое предложение",
+    "in_bank": "В банке",
+    "approved": "Одобрено",
+    "contract": "Контракт",
+    "manufacturer_order": "Заказ у производителя",
+    "shipment": "Отгрузка",
+    "pre_sale": "Предпродажка",
+    "handover": "Сдача",
+    "completed": "Завершить сделку",
+}
+
+_sales_reminder_sync_ts: float = 0.0
+_sales_reminder_cached_alerts: List[Dict[str, Any]] = []
+_SALES_REMINDER_SYNC_TTL = 20.0
+
+def _parse_deal_created_datetime(val: Any) -> Optional[datetime]:
+    if not val:
+        return None
+    if isinstance(val, datetime):
+        return val.replace(tzinfo=None) if val.tzinfo else val
+    s = str(val).strip()
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(s[:len(fmt) + 2].strip(), fmt)
+        except Exception:
+            pass
+    try:
+        iso_clean = s.replace("Z", "").split("+")[0].split(".")[0]
+        return datetime.fromisoformat(iso_clean)
+    except Exception:
+        return None
+
+def _split_responsible_names(raw_resp: Optional[str]) -> List[str]:
+    if not raw_resp:
+        return []
+    out = []
+    for part in re.split(r"[,;\n]+", str(raw_resp)):
+        clean = part.strip()
+        if clean and clean.lower() not in ("не назначен", "—", "-"):
+            out.append(clean)
+    return out
+
+def _matches_user_responsible(user_obj: Optional[Dict[str, Any]], responsible_list: List[str]) -> bool:
+    if not user_obj or not responsible_list:
+        return False
+    u_full = str(user_obj.get("full_name") or "").strip().lower()
+    u_base = u_full.split("(")[0].strip() if u_full else ""
+    u_uname = str(user_obj.get("username") or "").strip().lower()
+    candidates = {c for c in (u_full, u_base, u_uname) if c}
+    if not candidates:
+        return False
+    for r in responsible_list:
+        r_low = str(r or "").strip().lower()
+        r_base = r_low.split("(")[0].strip() if r_low else ""
+        if r_low in candidates or (r_base and r_base in candidates):
+            return True
+    return False
+
+def sync_sales_overdue_reminders(force: bool = False) -> List[Dict[str, Any]]:
+    """
+    Scans Sales Dept deals that have been open for > 90 days without reaching stage 'in_bank' ('В банке').
+    Ensures urgent reminder tasks exist for both the responsible employee(s) and Administrator 'admin'
+    (with the exact deal title), and optionally sends live WhatsApp alerts if configured.
+    """
+    global _sales_reminder_sync_ts, _sales_reminder_cached_alerts
+    now_ts = time.time()
+    if (not force) and _sales_reminder_sync_ts > 0 and ((now_ts - _sales_reminder_sync_ts) < _SALES_REMINDER_SYNC_TTL):
+        return list(_sales_reminder_cached_alerts)
+    if not DATABASE_READY:
+        return []
+
+    now_dt = datetime.now()
+    alerts: List[Dict[str, Any]] = []
+
+    with get_database_client() as client:
+        dl_r = client.get("/deals", params={"select": "*,clients(name,company)", "order": "id.desc"})
+        raw_deals = dl_r.json() if dl_r.status_code == 200 else []
+
+        us_r = client.get("/users", params={"select": "id,username,full_name,role,phone", "order": "id.asc"})
+        all_users = us_r.json() if us_r.status_code == 200 else []
+
+        tsk_r = client.get("/tasks", params={"select": "id,deal_id,notes,status"})
+        existing_tasks = tsk_r.json() if tsk_r.status_code == 200 else []
+
+        st_r = client.get("/settings", params={"select": "key,value"})
+        settings_map = {str(it.get("key") or ""): str(it.get("value") or "") for it in (st_r.json() if st_r.status_code == 200 else [])}
+
+        # Resolve Administrator "admin"
+        admin_user = next((u for u in all_users if str(u.get("username") or "").strip().lower() == "admin"), None)
+        if not admin_user:
+            admin_user = next((u for u in all_users if str(u.get("role") or "").strip().lower() == "admin"), None)
+        admin_display = (admin_user.get("full_name") or "admin").strip() if admin_user else "admin"
+
+        # Existing task deduplication tags: (deal_id, target_key)
+        existing_reminder_keys = set()
+        for t in existing_tasks:
+            t_notes = str(t.get("notes") or "")
+            m_d = re.search(r"\[SALES_90D_OVERDUE_DEAL:(\d+)\]", t_notes)
+            m_t = re.search(r"\[TARGET:([^\]]+)\]", t_notes)
+            if m_d and m_t:
+                existing_reminder_keys.add((int(m_d.group(1)), m_t.group(1).strip().lower()))
+
+        wa_phone_id = settings_map.get("whatsapp_phone_number_id", "").strip()
+        wa_token = settings_map.get("whatsapp_access_token", "").strip()
+        wa_live_ready = bool(wa_phone_id and wa_token and wa_token != "EAAGdummyTokenTest" and wa_phone_id != "1234567890")
+
+        for d in raw_deals:
+            raw_desc = d.get("description") or ""
+            _, dtype, _, outcome = parse_deal_description(raw_desc, d.get("title") or "")
+            if dtype != "sales":
+                continue
+            stage = str(d.get("stage") or "").strip().lower()
+            if outcome == "failed" or stage == "cancelled" or stage not in SALES_PRE_BANK_STAGES:
+                continue
+
+            created_dt = _parse_deal_created_datetime(d.get("created_at"))
+            if not created_dt:
+                continue
+            age_days = (now_dt - created_dt).total_seconds() / 86400.0
+            if age_days <= 90.0:
+                continue
+
+            deal_id = int(d["id"])
+            deal_title = str(d.get("title") or f"Сделка #{deal_id}").strip()
+            days_int = int(age_days)
+            stage_label = SALES_STAGE_LABELS.get(stage, stage)
+            resp_raw = str(d.get("responsible") or "").strip()
+            resp_list = _split_responsible_names(resp_raw)
+            cl = d.get("clients") or {}
+            client_name = str(cl.get("name") or cl.get("company") or "").strip()
+
+            alert_msg = (
+                f"Просрочка сроков (> 90 дн.): сделка «{deal_title}» (#{deal_id}) уже {days_int} дн. "
+                f"находится на стадии «{stage_label}» и не дошла до стадии «В банке»."
+            )
+            alerts.append({
+                "deal_id": deal_id,
+                "deal_title": deal_title,
+                "stage": stage,
+                "stage_label": stage_label,
+                "days_overdue": days_int,
+                "responsible": resp_raw or "Не назначен",
+                "responsible_list": resp_list,
+                "client_name": client_name,
+                "created_at": str(d.get("created_at") or ""),
+                "message": alert_msg,
+            })
+
+            # Build deduplicated targets: responsible employee(s) + Administrator "admin"
+            targets: List[tuple[str, str, Optional[Dict[str, Any]]]] = []
+            seen_target_keys = set()
+            for r_name in resp_list:
+                matched_u = next((u for u in all_users if _matches_user_responsible(u, [r_name])), None)
+                t_key = (matched_u.get("username") or r_name).strip().lower() if matched_u else r_name.lower()
+                if t_key == "admin":
+                    # Admin will be added explicitly below under target_key='admin'
+                    continue
+                if t_key not in seen_target_keys:
+                    seen_target_keys.add(t_key)
+                    targets.append((t_key, r_name, matched_u))
+
+            # Always include Administrator "admin"
+            if "admin" not in seen_target_keys:
+                seen_target_keys.add("admin")
+                targets.append(("admin", f"{admin_display} (admin)" if admin_display.lower() != "admin" else "admin", admin_user))
+
+            for t_key, t_display, t_user in targets:
+                if (deal_id, t_key) not in existing_reminder_keys:
+                    try:
+                        task_notes = (
+                            f"{alert_msg} Ответственный: {resp_raw or 'Не назначен'}. "
+                            f"[SALES_90D_OVERDUE_DEAL:{deal_id}][TARGET:{t_key}]"
+                        )
+                        create_task({
+                            "title": f"⚠️ Просрочка > 90 дн. (не в банке): {deal_title}",
+                            "deal_id": deal_id,
+                            "client_id": d.get("client_id"),
+                            "due_date": now_dt.strftime("%Y-%m-%d %H:%M"),
+                            "priority": "urgent",
+                            "status": "pending",
+                            "remind": 1,
+                            "responsible": t_display,
+                            "notes": task_notes,
+                        })
+                        existing_reminder_keys.add((deal_id, t_key))
+                    except Exception:
+                        pass
+
+                # Optional live WhatsApp notification if Cloud API is configured and user has a phone
+                if wa_live_ready and t_user and str(t_user.get("phone") or "").strip():
+                    wa_flag_key = f"sales_90d_wa_sent_{deal_id}_{t_key}"
+                    if settings_map.get(wa_flag_key) != "1":
+                        try:
+                            wa_res = send_whatsapp_message(str(t_user.get("phone")).strip(), alert_msg)
+                            if wa_res.get("success") and not wa_res.get("simulated"):
+                                save_setting(wa_flag_key, "1")
+                                settings_map[wa_flag_key] = "1"
+                        except Exception:
+                            pass
+
+    _sales_reminder_cached_alerts = list(alerts)
+    _sales_reminder_sync_ts = now_ts
+    return alerts
+
+def get_user_sales_overdue_reminders(
+    user_id: Optional[int],
+    username: Optional[str] = None,
+    role: Optional[str] = None,
+    force_sync: bool = False,
+) -> Dict[str, Any]:
+    alerts = sync_sales_overdue_reminders(force=force_sync)
+    user_obj = get_user_by_id(int(user_id)) if (user_id and int(user_id) > 0) else None
+    eff_username = str((user_obj.get("username") if user_obj else username) or "").strip().lower()
+    eff_role = str((user_obj.get("role") if user_obj else role) or "").strip().lower()
+    is_admin_recipient = (eff_username == "admin" or eff_role == "admin")
+
+    dismissed_ids = set()
+    if user_id and int(user_id) > 0 and DATABASE_READY:
+        try:
+            with get_database_client() as client:
+                r = client.get("/settings", params={"key": f"eq.dismissed_sales_reminders_{int(user_id)}"})
+                if r.status_code == 200 and r.json():
+                    parsed = json.loads(r.json()[0].get("value") or "[]")
+                    if isinstance(parsed, list):
+                        dismissed_ids = {int(x) for x in parsed if str(x).isdigit()}
+        except Exception:
+            pass
+
+    my_items: List[Dict[str, Any]] = []
+    for a in alerts:
+        if is_admin_recipient or _matches_user_responsible(user_obj, a.get("responsible_list") or []):
+            item = dict(a)
+            item["is_read"] = int(a["deal_id"]) in dismissed_ids
+            my_items.append(item)
+
+    unread_count = sum(1 for it in my_items if not it["is_read"])
+    return {
+        "items": my_items,
+        "unread_count": unread_count,
+        "total_count": len(my_items),
+    }
+
+def dismiss_user_sales_reminder(user_id: int, deal_id: Optional[int] = None) -> Dict[str, Any]:
+    uid = int(user_id)
+    dismissed_ids = set()
+    if DATABASE_READY:
+        try:
+            with get_database_client() as client:
+                r = client.get("/settings", params={"key": f"eq.dismissed_sales_reminders_{uid}"})
+                if r.status_code == 200 and r.json():
+                    parsed = json.loads(r.json()[0].get("value") or "[]")
+                    if isinstance(parsed, list):
+                        dismissed_ids = {int(x) for x in parsed if str(x).isdigit()}
+        except Exception:
+            pass
+
+    if deal_id is not None and int(deal_id) > 0:
+        dismissed_ids.add(int(deal_id))
+    else:
+        for a in sync_sales_overdue_reminders(force=False):
+            dismissed_ids.add(int(a["deal_id"]))
+
+    save_setting(f"dismissed_sales_reminders_{uid}", json.dumps(sorted(dismissed_ids)))
+    return {"dismissed": sorted(dismissed_ids), "message": "Напоминание отмечено как прочитанное"}

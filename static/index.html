@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.6.7">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.6.8">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.6.7</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.6.8</span>
         </p>
       </div>
 
@@ -298,6 +298,27 @@
             <i data-lucide="box" class="w-3.5 h-3.5 text-amber-600"></i>
             <span>+ Запчасть</span>
           </button>
+        </div>
+
+        <!-- Overdue Sales Reminders Bell -->
+        <div class="relative" id="header-reminders-wrapper">
+          <button type="button" id="header-reminders-btn" onclick="toggleRemindersDropdown(event)" class="relative p-2 text-slate-600 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 transition-colors" title="Напоминания о просрочке сделок">
+            <i data-lucide="bell" class="w-4 h-4"></i>
+            <span id="header-reminders-badge" class="hidden absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono flex items-center justify-center shadow-sm animate-pulse">0</span>
+          </button>
+
+          <div id="header-reminders-dropdown" class="hidden absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-xl shadow-2xl border border-slate-200 z-50 text-xs overflow-hidden">
+            <div class="px-3.5 py-2.5 border-b border-slate-100 bg-rose-50/70 flex items-center justify-between gap-2">
+              <div class="font-bold text-rose-900 flex items-center gap-1.5">
+                <i data-lucide="bell-ring" class="w-4 h-4 text-rose-600"></i>
+                <span>Напоминания о просрочке</span>
+              </div>
+              <button type="button" onclick="dismissAllSalesReminders(event)" class="text-[11px] font-semibold text-rose-700 hover:underline">Прочитать все</button>
+            </div>
+            <div id="header-reminders-list" class="max-h-80 overflow-y-auto divide-y divide-slate-100">
+              <div class="p-4 text-center text-slate-400">Просроченных напоминаний нет</div>
+            </div>
+          </div>
         </div>
 
         <!-- Current User Profile Pill with Dropdown -->
@@ -3445,9 +3466,9 @@
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.6.7"></script>
+  <script src="/static/app/core/router.js?v=1.2.6.8"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
   <script src="/static/app/pages/index.js?v=1.0.0"></script>
-  <script src="/static/app.js?v=1.2.6.7"></script>
+  <script src="/static/app.js?v=1.2.6.8"></script>
 </body>
 </html>

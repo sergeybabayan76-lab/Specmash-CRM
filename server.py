@@ -848,11 +848,20 @@ def delete_sales_equipment(item_id: int):
 
 @app.get("/api/deals")
 def list_deals(stage: Optional[str] = None, q: Optional[str] = None, deal_type: Optional[str] = None):
+    try:
+        database.sync_sales_overdue_reminders()
+    except Exception:
+        pass
     return database.list_deals(stage=stage, q=q, deal_type=deal_type)
 
 @app.post("/api/deals")
 async def create_deal(deal: DealCreate):
     res = database.create_deal(deal.model_dump())
+    database._sales_reminder_sync_ts = 0.0
+    try:
+        database.sync_sales_overdue_reminders(force=True)
+    except Exception:
+        pass
     # Broadcast to all connected WebSockets
     await manager.broadcast({
         "type": "deal_created",
@@ -890,6 +899,7 @@ async def update_deal_stage(
         )
 
     res = database.update_deal_stage(deal_id, update.stage, closing_outcome=update.closing_outcome)
+    database._sales_reminder_sync_ts = 0.0
     await manager.broadcast({
         "type": "deal_stage_updated",
         "deal_id": deal_id,
@@ -922,6 +932,11 @@ async def update_deal(
         )
 
     res = database.update_deal(deal_id, deal.model_dump())
+    database._sales_reminder_sync_ts = 0.0
+    try:
+        database.sync_sales_overdue_reminders(force=True)
+    except Exception:
+        pass
     await manager.broadcast({
         "type": "deal_updated",
         "deal_id": deal_id,
@@ -1590,3 +1605,34 @@ def send_whatsapp_broadcast(
 @app.get("/api/marketing/whatsapp/logs")
 def get_whatsapp_logs_endpoint():
     return database.get_whatsapp_logs()
+
+class ReminderDismissRequest(BaseModel):
+    deal_id: Optional[int] = None
+
+@app.get("/api/reminders/my")
+def get_my_sales_reminders(
+    x_user_id: Optional[str] = Header(None, alias="X-User-Id"),
+    x_user_name: Optional[str] = Header(None, alias="X-User-Name"),
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+    role: Optional[str] = None,
+    force_sync: bool = False,
+):
+    uid = check_effective_user_id(x_user_id)
+    eff_role = check_effective_role(x_user_role, role)
+    return database.get_user_sales_overdue_reminders(
+        user_id=uid,
+        username=x_user_name,
+        role=eff_role,
+        force_sync=force_sync,
+    )
+
+@app.post("/api/reminders/dismiss")
+def dismiss_my_sales_reminder(
+    req: Optional[ReminderDismissRequest] = None,
+    x_user_id: Optional[str] = Header(None, alias="X-User-Id"),
+):
+    uid = check_effective_user_id(x_user_id)
+    if not uid:
+        raise HTTPException(status_code=400, detail="Не указан пользователь")
+    deal_id = req.deal_id if req else None
+    return database.dismiss_user_sales_reminder(uid, deal_id)

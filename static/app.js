@@ -610,11 +610,160 @@ function startHeartbeat() {
   sendHeartbeat();
   if (window._heartbeatTimer) clearInterval(window._heartbeatTimer);
   window._heartbeatTimer = setInterval(sendHeartbeat, 10000);
+  loadMySalesReminders();
+  if (window._salesRemindersTimer) clearInterval(window._salesRemindersTimer);
+  window._salesRemindersTimer = setInterval(() => loadMySalesReminders(false), 60000);
 }
 
 function stopHeartbeat() {
   if (window._heartbeatTimer) clearInterval(window._heartbeatTimer);
   window._heartbeatTimer = null;
+  if (window._salesRemindersTimer) clearInterval(window._salesRemindersTimer);
+  window._salesRemindersTimer = null;
+}
+
+window._mySalesReminders = [];
+window._shownSalesReminderToastIds = new Set();
+
+function toggleRemindersDropdown(event) {
+  if (event) event.stopPropagation();
+  const dd = document.getElementById('header-reminders-dropdown');
+  if (!dd) return;
+  const willShow = dd.classList.contains('hidden');
+  closeUserDropdown();
+  dd.classList.toggle('hidden', !willShow);
+  if (willShow) {
+    loadMySalesReminders(true);
+    if (window.lucide) lucide.createIcons();
+  }
+}
+
+function closeRemindersDropdown() {
+  const dd = document.getElementById('header-reminders-dropdown');
+  if (dd) dd.classList.add('hidden');
+}
+
+document.addEventListener('click', (e) => {
+  const wrapper = document.getElementById('header-reminders-wrapper');
+  if (wrapper && !wrapper.contains(e.target)) {
+    closeRemindersDropdown();
+  }
+});
+
+async function loadMySalesReminders(forceSync = false) {
+  if (!state.currentUser || !state.currentUser.id) return;
+  try {
+    const url = forceSync ? '/api/reminders/my?force_sync=true' : '/api/reminders/my';
+    const res = await fetch(url);
+    if (!res.ok) return;
+    const data = await res.json();
+    const items = Array.isArray(data.items) ? data.items : [];
+    window._mySalesReminders = items;
+    renderSalesRemindersDropdown(items, Number(data.unread_count || 0));
+
+    // Show toast alert once per session for each unread >90d overdue deal
+    items.forEach(it => {
+      if (!it.is_read && !window._shownSalesReminderToastIds.has(Number(it.deal_id))) {
+        window._shownSalesReminderToastIds.add(Number(it.deal_id));
+        showToast(
+          `🚨 Просрочка > 90 дн.: сделка «${it.deal_title}» (#${it.deal_id}) не дошла до стадии «В банке» (${it.days_overdue} дн.)`,
+          'error'
+        );
+      }
+    });
+  } catch (e) {}
+}
+
+function renderSalesRemindersDropdown(items = [], unreadCount = 0) {
+  const badge = document.getElementById('header-reminders-badge');
+  const listEl = document.getElementById('header-reminders-list');
+  const bellBtn = document.getElementById('header-reminders-btn');
+
+  if (badge) {
+    if (unreadCount > 0) {
+      badge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+  }
+  if (bellBtn) {
+    if (unreadCount > 0) {
+      bellBtn.className = 'relative p-2 text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-300 transition-colors';
+    } else {
+      bellBtn.className = 'relative p-2 text-slate-600 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 transition-colors';
+    }
+  }
+  if (!listEl) return;
+
+  if (!items || items.length === 0) {
+    listEl.innerHTML = '<div class="p-4 text-center text-slate-400">Просроченных напоминаний нет</div>';
+    return;
+  }
+
+  listEl.innerHTML = items.map(it => `
+    <div class="p-3 ${it.is_read ? 'bg-white opacity-75' : 'bg-rose-50/50'} hover:bg-rose-50 transition-colors space-y-1.5">
+      <div class="flex items-start justify-between gap-2">
+        <div class="font-bold text-rose-900 leading-snug">
+          ${!it.is_read ? '<span class="inline-block w-2 h-2 rounded-full bg-rose-600 mr-1 align-middle"></span>' : ''}
+          🚨 ${escapeHtml(it.deal_title)}
+        </div>
+        <span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-mono text-[10px] font-bold shrink-0">${it.days_overdue} дн.</span>
+      </div>
+      <div class="text-[11px] text-slate-600 leading-snug">
+        Сделка #${it.deal_id} уже <b>${it.days_overdue} дн.</b> на стадии «<b>${escapeHtml(it.stage_label)}</b>» и не дошла до стадии «<b>В банке</b>».
+      </div>
+      <div class="text-[10px] text-slate-500 flex items-center justify-between gap-2">
+        <span>Отв.: <b>${escapeHtml(it.responsible || 'Не назначен')}</b></span>
+        ${it.client_name ? `<span class="truncate max-w-[140px]">${escapeHtml(it.client_name)}</span>` : ''}
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <button type="button" onclick="openSalesReminderDeal(${it.deal_id}, event)" class="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-[11px] font-semibold transition-colors">
+          Открыть сделку
+        </button>
+        ${!it.is_read ? `
+        <button type="button" onclick="dismissSalesReminder(${it.deal_id}, event)" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md text-[11px] font-semibold transition-colors">
+          Прочитано
+        </button>` : '<span class="text-[10px] text-slate-400 font-medium">Прочитано</span>'}
+      </div>
+    </div>
+  `).join('');
+
+  if (window.lucide) lucide.createIcons();
+}
+
+async function openSalesReminderDeal(dealId, event = null) {
+  if (event) event.stopPropagation();
+  closeRemindersDropdown();
+  state.dealsDepartment = 'sales';
+  if (state.currentTab !== 'kanban') {
+    switchTab('kanban');
+  }
+  await openDealModal(dealId);
+}
+
+async function dismissSalesReminder(dealId, event = null) {
+  if (event) event.stopPropagation();
+  try {
+    await fetch('/api/reminders/dismiss', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deal_id: Number(dealId) })
+    });
+    await loadMySalesReminders(false);
+  } catch (e) {}
+}
+
+async function dismissAllSalesReminders(event = null) {
+  if (event) event.stopPropagation();
+  try {
+    await fetch('/api/reminders/dismiss', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deal_id: null })
+    });
+    await loadMySalesReminders(false);
+  } catch (e) {}
 }
 
 const DEFAULT_ROLE_PERMISSIONS_JS = {
@@ -917,7 +1066,11 @@ function handleLogout() {
   state.currentUser = null;
   localStorage.removeItem('specmash_current_user');
   crmStore.cache = {};
+  window._mySalesReminders = [];
+  window._shownSalesReminderToastIds = new Set();
   closeUserDropdown();
+  closeRemindersDropdown();
+  renderSalesRemindersDropdown([], 0);
   showAuthScreen();
   showToast('Вы вышли из системы СТО Спецмаш');
 }
@@ -2955,6 +3108,9 @@ function renderDealsList() {
     const isCompletedSuccess = (deal.stage === 'completed' && !isFailed);
     const isInvoicedOverdue = isDealInvoicedOverdue(deal);
     const isOverdue = isDealReadyOverdue(deal);
+    const isSalesOverdue90 = isSalesDealPreBankOverdue90(deal);
+    const isSalesNewOverdue30 = !isSalesOverdue90 && isSalesDealNewOverdue30(deal);
+    const salesOverdueDays = (isSalesOverdue90 || isSalesNewOverdue30) ? Math.floor(getSalesDealAgeDays(deal)) : 0;
     const isUnreliableClient = isClientUnreliable(deal);
     const isPriorityClient = isClientPriority(deal);
     const clientPriorityBadge = getClientPriorityBadgeHtml(deal);
@@ -2978,12 +3134,16 @@ function renderDealsList() {
       `;
     }).join('');
 
-    // Requirement 2.3 & Requirement 1: Green for successful completion, Red for failed completion, Orange if >30 days after deadline in 'invoiced' stage
+    // Row highlights: Failed -> Red, Completed -> Green, Sales >90d before "В банке" -> Red, Sales >30d in "Новая сделка" -> Yellow, Invoiced >30d -> Orange, Ready >30d -> Rose
     let rowClass = 'hover:bg-slate-50/80 transition-colors';
     if (isFailed) {
       rowClass = 'deal-row-failed bg-rose-50/90 hover:bg-rose-100/80 border-l-4 border-l-rose-600 transition-colors';
     } else if (isCompletedSuccess) {
       rowClass = 'deal-row-success bg-emerald-50/80 hover:bg-emerald-100/70 border-l-4 border-l-emerald-600 transition-colors';
+    } else if (isSalesOverdue90) {
+      rowClass = 'bg-rose-100/90 hover:bg-rose-200/80 border-l-4 border-l-rose-600 transition-colors';
+    } else if (isSalesNewOverdue30) {
+      rowClass = 'bg-yellow-100/90 hover:bg-yellow-200/80 border-l-4 border-l-yellow-500 transition-colors';
     } else if (isInvoicedOverdue) {
       rowClass = 'bg-orange-100/90 hover:bg-orange-200/80 border-l-4 border-l-orange-500 transition-colors';
     } else if (isOverdue) {
@@ -3004,6 +3164,8 @@ function renderDealsList() {
                 ${typeBadge}
                 ${isFailed ? '<span class="bg-rose-600 text-white font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 shadow-xs"><i data-lucide="x-circle" class="w-3 h-3"></i> ❌ Не удачно (В архиве)</span>' : ''}
                 ${isCompletedSuccess ? '<span class="bg-emerald-600 text-white font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 shadow-xs"><i data-lucide="check-circle-2" class="w-3 h-3"></i> ✅ Удачно завершена</span>' : ''}
+                ${isSalesOverdue90 ? `<span class="bg-rose-600 text-white font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 w-fit shadow-xs"><i data-lucide="alert-octagon" class="w-3 h-3"></i> 🚨 Просрочка &gt; 90 дн.: не дошла до «В банке» (${salesOverdueDays} дн.)</span>` : ''}
+                ${isSalesNewOverdue30 ? `<span class="bg-yellow-400 text-yellow-950 font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 w-fit shadow-xs border border-yellow-500"><i data-lucide="clock" class="w-3 h-3"></i> ⏳ В стадии «Новая сделка» &gt; 30 дн. (${salesOverdueDays} дн.)</span>` : ''}
                 ${isInvoicedOverdue ? '<span class="bg-orange-500 text-white font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 w-fit shadow-xs"><i data-lucide="alert-triangle" class="w-3 h-3"></i> Фактура выписана &gt; 30 дней после дедлайна</span>' : ''}
                 ${isOverdue ? '<span class="bg-rose-600 text-white font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 w-fit shadow-xs"><i data-lucide="clock" class="w-3 h-3"></i> Ожидает выдачи &gt; 30 дней</span>' : ''}
                 ${isLocked ? '<span class="bg-amber-100 text-amber-800 text-[10px] font-bold px-1.5 py-0.2 rounded flex items-center gap-1 border border-amber-300"><i data-lucide="lock" class="w-3 h-3"></i> Закрыто</span>' : ''}
@@ -3361,6 +3523,34 @@ function isDealInvoicedOverdue(deal) {
   return diffDays > 30;
 }
 
+const SALES_PRE_BANK_STAGE_IDS = ['new', 'selection', 'estimate'];
+
+function getSalesDealAgeDays(deal) {
+  if (!deal) return 0;
+  const refDateStr = deal.created_at || deal.deadline;
+  if (!refDateStr) return 0;
+  const refTime = parseDealTimestamp(refDateStr);
+  if (!refTime) return 0;
+  return (Date.now() - refTime) / (1000 * 60 * 60 * 24);
+}
+
+// Sales Dept: > 30 days in "Новая сделка" ('new') -> yellow highlight
+function isSalesDealNewOverdue30(deal) {
+  if (!deal || deal.deal_type !== 'sales') return false;
+  if (deal.closing_outcome === 'failed' || deal.stage === 'cancelled') return false;
+  if (deal.stage !== 'new') return false;
+  const days = getSalesDealAgeDays(deal);
+  return days > 30 && days <= 90;
+}
+
+// Sales Dept: > 90 days and still has NOT reached "В банке" ('in_bank') -> red highlight + reminder
+function isSalesDealPreBankOverdue90(deal) {
+  if (!deal || deal.deal_type !== 'sales') return false;
+  if (deal.closing_outcome === 'failed' || deal.stage === 'cancelled') return false;
+  if (!SALES_PRE_BANK_STAGE_IDS.includes(deal.stage)) return false;
+  return getSalesDealAgeDays(deal) > 90;
+}
+
 function normalizeClientPriorityCategory(val) {
   const raw = String(val || '').trim().toLowerCase();
   if (raw === 'priority' || raw === 'приоритет') return 'priority';
@@ -3478,6 +3668,9 @@ function renderKanbanCard(deal) {
   const isLocked = isDealLockedForUser(deal);
   const isInvoicedOverdue = isDealInvoicedOverdue(deal);
   const isOverdue = isDealReadyOverdue(deal);
+  const isSalesOverdue90 = isSalesDealPreBankOverdue90(deal);
+  const isSalesNewOverdue30 = !isSalesOverdue90 && isSalesDealNewOverdue30(deal);
+  const salesOverdueDays = (isSalesOverdue90 || isSalesNewOverdue30) ? Math.floor(getSalesDealAgeDays(deal)) : 0;
   const isUnreliableClient = isClientUnreliable(deal);
   const isPriorityClient = isClientPriority(deal);
   const clientPriorityBadge = getClientPriorityBadgeHtml(deal);
@@ -3488,6 +3681,10 @@ function renderKanbanCard(deal) {
     cardStyling = 'deal-card-failed bg-rose-50/95 border-2 border-rose-500 shadow-sm shadow-rose-200 text-rose-950 ring-2 ring-rose-300/40';
   } else if (isCompletedSuccess) {
     cardStyling = 'deal-card-success bg-emerald-50/95 border-2 border-emerald-500 shadow-sm shadow-emerald-200 text-emerald-950 ring-2 ring-emerald-300/40';
+  } else if (isSalesOverdue90) {
+    cardStyling = 'bg-rose-50/95 border-2 border-rose-500 shadow-sm shadow-rose-200 ring-2 ring-rose-400/40 text-rose-950';
+  } else if (isSalesNewOverdue30) {
+    cardStyling = 'bg-yellow-50/95 border-2 border-yellow-400 shadow-sm shadow-yellow-200 ring-2 ring-yellow-300/50 text-yellow-950';
   } else if (isInvoicedOverdue) {
     cardStyling = 'bg-orange-50/95 border-2 border-orange-500 shadow-sm shadow-orange-200 ring-2 ring-orange-400/40 text-orange-950';
   } else if (isOverdue) {
@@ -3525,6 +3722,8 @@ function renderKanbanCard(deal) {
          onclick="openDealModal(${deal.id})">
 
       ${failedBanner}
+      ${isSalesOverdue90 ? `<div class="flex items-center gap-1.5 text-[10px] font-bold text-rose-800 bg-rose-100 border border-rose-300 px-2 py-0.5 rounded-md w-fit"><i data-lucide="alert-octagon" class="w-3 h-3 text-rose-600 flex-shrink-0"></i><span>🚨 Не в банке &gt; 90 дн. (${salesOverdueDays} дн.)</span></div>` : ''}
+      ${isSalesNewOverdue30 ? `<div class="flex items-center gap-1.5 text-[10px] font-bold text-yellow-900 bg-yellow-100 border border-yellow-400 px-2 py-0.5 rounded-md w-fit"><i data-lucide="clock" class="w-3 h-3 text-yellow-700 flex-shrink-0"></i><span>⏳ Новая сделка &gt; 30 дн. (${salesOverdueDays} дн.)</span></div>` : ''}
       ${isInvoicedOverdue ? `<div class="flex items-center gap-1.5 text-[10px] font-bold text-orange-800 bg-orange-100 border border-orange-300 px-2 py-0.5 rounded-md w-fit"><i data-lucide="alert-triangle" class="w-3 h-3 text-orange-600 flex-shrink-0"></i><span>Фактура выписана &gt; 30 дней после дедлайна</span></div>` : ''}
       ${isOverdue ? `<div class="flex items-center gap-1.5 text-[10px] font-bold text-rose-700 bg-rose-100/90 border border-rose-300 px-2 py-0.5 rounded-md w-fit"><i data-lucide="clock" class="w-3 h-3 text-rose-600 flex-shrink-0"></i><span>Ожидает выдачи &gt; 30 дней</span></div>` : ''}
 
