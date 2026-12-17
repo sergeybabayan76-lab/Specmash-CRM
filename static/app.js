@@ -1,4 +1,54 @@
 
+// Performance helpers: debounce, rAF coalesced Lucide icons, and smart dashboard refresh
+function debounce(fn, delay = 240) {
+  let timer = null;
+  return function debounced(...args) {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      fn.apply(this, args);
+    }, delay);
+  };
+}
+
+// Coalesce rapid lucide.createIcons() calls into a single requestAnimationFrame pass
+(function installLucideCoalescer() {
+  if (typeof window === 'undefined' || !window.lucide || typeof window.lucide.createIcons !== 'function') return;
+  if (window.lucide.__specmashCoalesced) return;
+  const origCreateIcons = window.lucide.createIcons.bind(window.lucide);
+  let rafId = null;
+  let pendingArgs = null;
+  window.lucide.createIcons = function coalescedCreateIcons(...args) {
+    pendingArgs = args;
+    if (rafId !== null) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      const callArgs = pendingArgs || [];
+      pendingArgs = null;
+      try {
+        origCreateIcons(...callArgs);
+      } catch (e) {}
+    });
+  };
+  window.lucide.__specmashCoalesced = true;
+}());
+
+function refreshDashboardIfVisible() {
+  if (state.currentTab === 'dashboard') {
+    loadDashboard();
+  } else {
+    state._dashboardDirty = true;
+  }
+}
+
+const debouncedGlobalSearch = debounce((val) => handleGlobalSearch(val), 250);
+const debouncedRenderDeals = debounce(() => renderDeals(), 180);
+const debouncedLoadClients = debounce((val) => loadClients(val), 260);
+const debouncedLoadEquipment = debounce((val) => loadEquipment(val), 260);
+const debouncedLoadSalesEquipment = debounce((val) => loadSalesEquipment(val), 260);
+const debouncedWarehouseSearch = debounce((val) => handleWarehouseSearchInput(val), 180);
+const debouncedAttachPartSearch = debounce((val) => handleAttachPartSearch(val), 160);
+
 // Global fetch interceptor: attaches X-User-Id / X-User-Name / X-User-Role on /api/ calls
 // and immediately logs out the user if the backend signals USER_BLOCKED (HTTP 403).
 (function installBlockedUserFetchGuard() {
@@ -376,8 +426,10 @@ function startKanbanBackgroundPolling() {
   kanbanPollingTimer = setInterval(async () => {
     if (!state.currentUser || !state.currentUser.id || document.hidden) return;
     if (state.draggedDealId) return;
+    // Skip polling while any modal is open to keep editing snappy
+    if (document.querySelector('.modal-overlay:not(.hidden)')) return;
 
-    if (state.currentTab === 'deals') {
+    if (state.currentTab === 'kanban') {
       try {
         const res = await fetch('/api/deals');
         if (res.ok) {
@@ -393,7 +445,7 @@ function startKanbanBackgroundPolling() {
         }
       } catch (e) {}
     }
-  }, 3500);
+  }, 20000);
 }
 
 // Kanban Stage Definitions (СТО: Service & Repairs)
@@ -4156,6 +4208,20 @@ async function viewClientDetails(clientId) {
 
 // ================= 4. EQUIPMENT LOGIC =================
 
+async function ensureEquipmentLoaded() {
+  if (!state.currentUser || !state.currentUser.id) return;
+  if (Array.isArray(state.equipment) && state.equipment.length > 0) return;
+  try {
+    const res = await fetch('/api/equipment');
+    if (res.ok) {
+      const serverEq = await res.json();
+      state.equipment = crmStore.mergeWithServer('equipment', serverEq);
+    }
+  } catch (err) {
+    console.error('Error preloading equipment:', err);
+  }
+}
+
 async function loadEquipment(searchQuery = '') {
   if (!state.currentUser || !state.currentUser.id) return;
   try {
@@ -4166,13 +4232,13 @@ async function loadEquipment(searchQuery = '') {
     const res = await fetch(url);
     const serverEq = await res.json();
     state.equipment = crmStore.mergeWithServer('equipment', serverEq);
-    renderEquipmentTable();
-    renderClientsTable();
+    if (state.currentTab === 'equipment') renderEquipmentTable();
+    if (state.currentTab === 'clients') renderClientsTable();
     updateSidebarCounters();
   } catch (err) {
     console.error('Error loading equipment:', err);
     state.equipment = crmStore.getList('equipment');
-    renderEquipmentTable();
+    if (state.currentTab === 'equipment') renderEquipmentTable();
   }
 }
 
@@ -4228,16 +4294,36 @@ function renderEquipmentTable() {
 
 // ================= 5. WAREHOUSE & PARTS =================
 
+function handleWarehouseSearchInput(searchQuery = null) {
+  state.partsVisibleLimit = 100;
+  const searchInput = document.getElementById('warehouse-search');
+  const q = (typeof searchQuery === 'string')
+    ? searchQuery.trim()
+    : (searchInput ? searchInput.value.trim() : '');
+  // If full parts catalog is already loaded in memory, filter instantaneously without hitting the server
+  if (Array.isArray(state.allParts) && state.allParts.length > 0) {
+    state.parts = state.allParts;
+    renderPartsTable(q);
+    return;
+  }
+  loadParts(q);
+}
+
+function showMoreParts(showAll = false) {
+  if (showAll) {
+    state.partsVisibleLimit = 100000;
+  } else {
+    state.partsVisibleLimit = (state.partsVisibleLimit || 100) + 100;
+  }
+  renderPartsTable();
+}
+
 async function loadParts(searchQuery = null) {
   if (!state.currentUser || !state.currentUser.id) return;
   const searchInput = document.getElementById('warehouse-search');
   const effectiveQuery = (typeof searchQuery === 'string')
     ? searchQuery.trim()
     : (searchInput ? searchInput.value.trim() : '');
-
-  if (Array.isArray(state.allParts) && state.allParts.length > 0) {
-    renderPartsTable(effectiveQuery);
-  }
 
   try {
     const lowStock = document.getElementById('warehouse-filter-low')?.checked || false;
@@ -4252,26 +4338,31 @@ async function loadParts(searchQuery = null) {
     } else if (Array.isArray(serverParts)) {
       state.parts = serverParts.sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0));
     }
-    renderPartsTable(effectiveQuery);
+    if (state.currentTab === 'warehouse') {
+      renderPartsTable(effectiveQuery);
+    }
     updateSidebarCounters();
   } catch (err) {
     console.error('Error loading warehouse:', err);
     state.parts = crmStore.getList('parts');
-    renderPartsTable(effectiveQuery);
+    if (state.currentTab === 'warehouse') {
+      renderPartsTable(effectiveQuery);
+    }
   }
 }
 
 function renderPartsTable(searchQuery = null) {
   const tbody = document.getElementById('parts-table-body');
+  const pagBar = document.getElementById('parts-pagination-bar');
   if (!tbody) return;
 
   const searchInput = document.getElementById('warehouse-search');
   const q = (typeof searchQuery === 'string' ? searchQuery : (searchInput?.value || '')).trim().toLowerCase();
   const lowStockOnly = document.getElementById('warehouse-filter-low')?.checked || false;
 
-  const baseParts = (Array.isArray(state.parts) && state.parts.length > 0)
-    ? state.parts
-    : (state.allParts || []);
+  const baseParts = (Array.isArray(state.allParts) && state.allParts.length > 0)
+    ? state.allParts
+    : (state.parts || []);
 
   const filteredParts = baseParts.filter(p => {
     if (lowStockOnly && Number(p.quantity || 0) > Number(p.min_threshold ?? 2)) {
@@ -4287,26 +4378,34 @@ function renderPartsTable(searchQuery = null) {
 
   if (filteredParts.length === 0) {
     tbody.innerHTML = `<tr><td colspan="8" class="p-8 text-center text-slate-400 text-xs">Запчасти не найдены</td></tr>`;
+    if (pagBar) pagBar.classList.add('hidden');
     return;
   }
 
-  tbody.innerHTML = filteredParts.map(p => {
+  const limit = state.partsVisibleLimit || 100;
+  const visibleParts = filteredParts.slice(0, limit);
+
+  tbody.innerHTML = visibleParts.map(p => {
     const isLow = p.quantity <= p.min_threshold;
     const unit = getPartUnit(p);
     const wh = getPartWarehouseStocks(p);
+    const safeNameAttr = escapeHtml(p.name || '').replace(/'/g, "\\'");
     return `
       <tr class="hover:bg-slate-50/80 transition-colors ${isLow ? 'bg-rose-50/30' : ''}">
         <td class="p-3.5 font-mono text-xs font-bold text-slate-700">
-          ${p.sku}
+          ${escapeHtml(p.sku)}
         </td>
         <td class="p-3.5">
-          <div class="font-bold text-slate-800 text-sm">${p.name}</div>
+          <button type="button" onclick="openPartHistoryModal(${p.id})" class="font-bold text-slate-800 hover:text-blue-600 hover:underline text-left text-sm flex items-center gap-1.5 group transition-colors" title="Нажмите, чтобы открыть статистику и историю продаж запчасти">
+            <span>${escapeHtml(p.name)}</span>
+            <i data-lucide="bar-chart-2" class="w-3.5 h-3.5 text-slate-300 group-hover:text-blue-500 shrink-0 transition-colors"></i>
+          </button>
         </td>
         <td class="p-3.5 text-xs text-slate-600">
-          ${p.category}
+          ${escapeHtml(p.category)}
         </td>
         <td class="p-3.5 text-xs text-slate-600 font-mono">
-          ${p.location || '—'}
+          ${escapeHtml(p.location || '—')}
         </td>
         <td class="p-3.5 text-xs font-mono font-bold">
           <span class="px-2 py-0.5 rounded-full ${isLow ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-800'}">
@@ -4326,10 +4425,13 @@ function renderPartsTable(searchQuery = null) {
           ${formatMoney(p.selling_price)}
         </td>
         <td class="p-3.5 text-right space-x-1 whitespace-nowrap">
-          <button onclick="openStockAdjustModal(${p.id}, '${p.name.replace(/'/g, "\\'")}')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs rounded font-medium" title="Оприходовать / Списать со склада">
+          <button onclick="openPartHistoryModal(${p.id})" class="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded align-middle" title="Статистика и история продаж">
+            <i data-lucide="bar-chart-2" class="w-4 h-4"></i>
+          </button>
+          <button onclick="openStockAdjustModal(${p.id}, '${safeNameAttr}')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs rounded font-medium align-middle" title="Оприходовать / Списать со склада">
             ± Кол-во
           </button>
-          <button onclick="openPartModal(${p.id})" class="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded" title="Редактировать">
+          <button onclick="openPartModal(${p.id})" class="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded align-middle" title="Редактировать">
             <i data-lucide="edit-3" class="w-4 h-4"></i>
           </button>
         </td>
@@ -4337,7 +4439,214 @@ function renderPartsTable(searchQuery = null) {
     `;
   }).join('');
 
+  if (pagBar) {
+    if (filteredParts.length > visibleParts.length) {
+      const remaining = filteredParts.length - visibleParts.length;
+      pagBar.innerHTML = `
+        <span>Показано <strong>${visibleParts.length}</strong> из <strong>${filteredParts.length}</strong> позиций</span>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="showMoreParts(false)" class="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg transition-colors">
+            Показать еще (+${Math.min(100, remaining)})
+          </button>
+          <button type="button" onclick="showMoreParts(true)" class="px-3 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold rounded-lg transition-colors">
+            Показать все (${filteredParts.length})
+          </button>
+        </div>
+      `;
+      pagBar.classList.remove('hidden');
+    } else {
+      pagBar.classList.add('hidden');
+    }
+  }
+
   if (window.lucide) lucide.createIcons();
+}
+
+// LAZY-LOADED PART SALES HISTORY & STATISTICS MODAL
+function switchPartHistoryTab(tabName = 'sales') {
+  const salesTab = document.getElementById('ph-tab-sales');
+  const movTab = document.getElementById('ph-tab-movements');
+  const salesBtn = document.getElementById('ph-tab-btn-sales');
+  const movBtn = document.getElementById('ph-tab-btn-movements');
+  const activeCls = 'px-3.5 py-2 border-b-2 border-blue-600 text-blue-600 transition-all flex items-center gap-1.5';
+  const inactiveCls = 'px-3.5 py-2 border-b-2 border-transparent text-slate-500 hover:text-slate-800 transition-all flex items-center gap-1.5';
+  if (tabName === 'movements') {
+    if (salesTab) salesTab.classList.add('hidden');
+    if (movTab) movTab.classList.remove('hidden');
+    if (salesBtn) salesBtn.className = inactiveCls;
+    if (movBtn) movBtn.className = activeCls;
+  } else {
+    if (salesTab) salesTab.classList.remove('hidden');
+    if (movTab) movTab.classList.add('hidden');
+    if (salesBtn) salesBtn.className = activeCls;
+    if (movBtn) movBtn.className = inactiveCls;
+  }
+}
+
+function editPartFromHistoryModal() {
+  const pid = state.viewingPartHistoryId;
+  if (!pid) return;
+  closeModal('modal-part-history');
+  openPartModal(pid);
+}
+
+async function openDealFromPartHistory(dealId) {
+  if (!dealId) return;
+  closeModal('modal-part-history');
+  await openDealModal(dealId);
+}
+
+async function openPartHistoryModal(partId) {
+  state.viewingPartHistoryId = Number(partId);
+  const localPart = getWarehousePartsCatalog().find(p => Number(p.id) === Number(partId));
+  const titleEl = document.getElementById('part-history-title');
+  const skuEl = document.getElementById('part-history-sku');
+  const catEl = document.getElementById('part-history-category');
+  const stocksBar = document.getElementById('part-history-stocks-bar');
+  const loadingEl = document.getElementById('part-history-loading');
+  const contentEl = document.getElementById('part-history-content');
+
+  if (localPart) {
+    if (titleEl) titleEl.textContent = localPart.name || 'Запчасть';
+    if (skuEl) skuEl.textContent = localPart.sku || '';
+    if (catEl) catEl.textContent = localPart.category || '';
+    const wh = getPartWarehouseStocks(localPart);
+    const unit = getPartUnit(localPart);
+    if (stocksBar) {
+      stocksBar.innerHTML = `
+        <span class="font-semibold text-slate-800">Остаток: <b class="font-mono">${localPart.quantity} ${unit}</b></span>
+        <span class="px-1.5 py-0.2 rounded bg-blue-50 text-blue-800 border border-blue-200 font-mono text-[11px]">Оснавной: <b>${wh.main}</b></span>
+        <span class="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[11px]">Витрина: <b>${wh.showcase}</b></span>
+        <span class="px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200 font-mono text-[11px]">Дилер 1: <b>${wh.dealer1}</b></span>
+        <span class="font-mono text-emerald-700 font-bold">Цена: ${formatMoney(localPart.selling_price)}</span>
+      `;
+    }
+  } else {
+    if (titleEl) titleEl.textContent = `Запчасть #${partId}`;
+    if (skuEl) skuEl.textContent = '';
+    if (catEl) catEl.textContent = '';
+    if (stocksBar) stocksBar.innerHTML = '';
+  }
+
+  switchPartHistoryTab('sales');
+  if (loadingEl) loadingEl.classList.remove('hidden');
+  if (contentEl) contentEl.classList.add('hidden');
+  openModal('modal-part-history');
+
+  try {
+    const res = await fetch(`/api/parts/${encodeURIComponent(partId)}/history`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Не удалось загрузить историю продаж');
+
+    const part = data.part || localPart || {};
+    const unit = data.unit || getPartUnit(part);
+    const stats = data.stats || {};
+    const sales = Array.isArray(data.sales_history) ? data.sales_history : [];
+    const movements = Array.isArray(data.movements) ? data.movements : [];
+
+    if (titleEl) titleEl.textContent = part.name || `Запчасть #${partId}`;
+    if (skuEl) skuEl.textContent = part.sku || '';
+    if (catEl) catEl.textContent = part.category || '';
+    const wh = getPartWarehouseStocks(part);
+    if (stocksBar) {
+      stocksBar.innerHTML = `
+        <span class="font-semibold text-slate-800">Остаток: <b class="font-mono">${part.quantity ?? 0} ${unit}</b></span>
+        <span class="px-1.5 py-0.2 rounded bg-blue-50 text-blue-800 border border-blue-200 font-mono text-[11px]">Оснавной: <b>${wh.main}</b></span>
+        <span class="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[11px]">Витрина: <b>${wh.showcase}</b></span>
+        <span class="px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200 font-mono text-[11px]">Дилер 1: <b>${wh.dealer1}</b></span>
+        <span class="font-mono text-emerald-700 font-bold">Продажа: ${formatMoney(part.selling_price || 0)}</span>
+      `;
+    }
+
+    const canViewRev = hasUserPerm('can_view_revenue');
+    const soldQtyEl = document.getElementById('ph-stat-sold-qty');
+    const dealsCntEl = document.getElementById('ph-stat-deals-count');
+    const revEl = document.getElementById('ph-stat-revenue');
+    const avgEl = document.getElementById('ph-stat-avg-price');
+    const profitCard = document.getElementById('ph-stat-profit-card');
+    const profitEl = document.getElementById('ph-stat-profit');
+    const marginEl = document.getElementById('ph-stat-margin');
+    const lastSoldEl = document.getElementById('ph-stat-last-sold');
+    const ioEl = document.getElementById('ph-stat-io-summary');
+
+    if (soldQtyEl) soldQtyEl.textContent = `${stats.total_sold_qty || 0} ${unit}`;
+    if (dealsCntEl) dealsCntEl.textContent = `${stats.deals_count || 0} сделок / нарядов`;
+    if (revEl) revEl.textContent = canViewRev ? formatMoney(stats.total_sales_revenue || 0) : '—';
+    if (avgEl) avgEl.textContent = `Ср. цена: ${formatMoney(stats.avg_selling_price || 0)}`;
+    if (profitCard) profitCard.classList.toggle('hidden', !canViewRev);
+    if (profitEl) profitEl.textContent = formatMoney(stats.total_profit || 0);
+    if (marginEl) marginEl.textContent = `${stats.margin_percent || 0}% маржа`;
+    if (lastSoldEl) lastSoldEl.textContent = stats.last_sold_at ? formatDate(stats.last_sold_at) : 'Нет продаж';
+    if (ioEl) ioEl.textContent = `Приход: +${stats.total_incoming_qty || 0} • Расход: -${stats.total_outgoing_qty || 0} ${unit}`;
+
+    const salesPill = document.getElementById('ph-sales-count-pill');
+    const movPill = document.getElementById('ph-movements-count-pill');
+    if (salesPill) salesPill.textContent = String(sales.length);
+    if (movPill) movPill.textContent = String(movements.length);
+
+    const salesTbody = document.getElementById('ph-sales-table-body');
+    if (salesTbody) {
+      if (sales.length === 0) {
+        salesTbody.innerHTML = '<tr><td colspan="7" class="p-6 text-center text-slate-400">Эта запчасть еще не продавалась и не списывалась в сделки</td></tr>';
+      } else {
+        salesTbody.innerHTML = sales.map(s => {
+          const typeLabel = s.deal_type === 'parts_sale' ? '📦 З/Ч' : (s.deal_type === 'sales' ? '🚜 Продажа' : '🛠️ СТО');
+          const clientLabel = s.client_company
+            ? `${escapeHtml(s.client_company)}${s.client_name ? ' (' + escapeHtml(s.client_name) + ')' : ''}`
+            : (escapeHtml(s.client_name) || '—');
+          return `
+            <tr class="hover:bg-slate-50 ${s.is_cancelled ? 'opacity-60 bg-rose-50/30' : ''}">
+              <td class="p-2.5 font-mono text-slate-500 whitespace-nowrap">${formatDate(s.date)}</td>
+              <td class="p-2.5">
+                <button type="button" onclick="openDealFromPartHistory(${s.deal_id})" class="font-bold text-slate-800 hover:text-blue-600 hover:underline text-left">
+                  #${s.deal_id} ${escapeHtml(s.deal_title)}
+                </button>
+                <div class="text-[10px] text-slate-500 flex items-center gap-1.5 mt-0.5">
+                  <span>${typeLabel}</span>
+                  ${s.responsible ? `<span>• ${escapeHtml(s.responsible)}</span>` : ''}
+                  ${s.is_cancelled ? '<span class="text-rose-600 font-bold">• Отменена</span>' : ''}
+                </div>
+              </td>
+              <td class="p-2.5 text-slate-700">${clientLabel}</td>
+              <td class="p-2.5 text-slate-600 whitespace-nowrap">${escapeHtml(s.warehouse_label || 'Оснавной')}</td>
+              <td class="p-2.5 font-mono font-bold text-right whitespace-nowrap">${s.quantity} ${unit}</td>
+              <td class="p-2.5 font-mono text-slate-600 text-right whitespace-nowrap">${formatMoney(s.selling_price)}</td>
+              <td class="p-2.5 font-mono font-bold text-emerald-700 text-right whitespace-nowrap">${formatMoney(s.line_total)}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+
+    const movTbody = document.getElementById('ph-movements-table-body');
+    if (movTbody) {
+      if (movements.length === 0) {
+        movTbody.innerHTML = '<tr><td colspan="5" class="p-6 text-center text-slate-400">Движений по складу пока нет</td></tr>';
+      } else {
+        movTbody.innerHTML = movements.map(m => `
+          <tr class="hover:bg-slate-50">
+            <td class="p-2.5 font-mono text-slate-500 whitespace-nowrap">${escapeHtml(m.created_at || '—')}</td>
+            <td class="p-2.5 whitespace-nowrap">
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${m.type === 'incoming' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'}">
+                ${m.type === 'incoming' ? 'ПРИХОД' : 'СПИСАНИЕ'}
+              </span>
+            </td>
+            <td class="p-2.5 text-slate-600 whitespace-nowrap">${escapeHtml(m.warehouse_label || 'Оснавной')}</td>
+            <td class="p-2.5 font-mono font-bold text-right whitespace-nowrap">${m.type === 'incoming' ? '+' : '-'}${m.quantity} ${unit}</td>
+            <td class="p-2.5 text-slate-600">${escapeHtml(m.comment || '—')}</td>
+          </tr>
+        `).join('');
+      }
+    }
+  } catch (err) {
+    showToast(err.message || 'Ошибка загрузки истории продаж запчасти', 'error');
+    closeModal('modal-part-history');
+    return;
+  } finally {
+    if (loadingEl) loadingEl.classList.add('hidden');
+    if (contentEl) contentEl.classList.remove('hidden');
+    if (window.lucide) lucide.createIcons();
+  }
 }
 
 function openStockAdjustModal(partId, partName) {
@@ -4413,8 +4722,8 @@ async function saveStockAdjust(e) {
 
     showToast(data.message);
     closeModal('modal-stock-adjust');
-    await loadParts();
-    loadDashboard();
+    renderPartsTable();
+    refreshDashboardIfVisible();
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -5364,8 +5673,31 @@ document.addEventListener('click', (e) => {
   }
 });
 
+let _isOpeningDealModal = false;
+
 async function openDealModal(dealId = null, defaultStage = 'new', defaultType = null) {
-  await Promise.all([loadClientsListOptions(), loadWarehousePartsOptions(), loadEmployeesSelectOptions(), loadEquipment(), loadSalesEquipmentOptions()]);
+  if (_isOpeningDealModal) return;
+  _isOpeningDealModal = true;
+  try {
+    // Load only missing reference data from cache without re-rendering hidden tables
+    const preloadTasks = [];
+    if (!Array.isArray(state.clients) || state.clients.length === 0) preloadTasks.push(loadClientsListOptions());
+    else if (document.getElementById('deal-client')?.options.length <= 1) preloadTasks.push(loadClientsListOptions());
+
+    if (getWarehousePartsCatalog().length === 0) preloadTasks.push(loadWarehousePartsOptions());
+    else if (document.getElementById('attach-part-select')?.options.length === 0) preloadTasks.push(loadWarehousePartsOptions());
+
+    if (!Array.isArray(state.users) || state.users.length === 0) preloadTasks.push(loadEmployeesSelectOptions());
+    else renderDealResponsibleSelector();
+
+    preloadTasks.push(ensureEquipmentLoaded());
+
+    if (!Array.isArray(state.salesEquipment) || state.salesEquipment.length === 0) preloadTasks.push(loadSalesEquipmentOptions());
+    else if (document.getElementById('deal-sales-eq-select')?.options.length <= 1) preloadTasks.push(loadSalesEquipmentOptions());
+
+    if (preloadTasks.length > 0) {
+      await Promise.all(preloadTasks);
+    }
 
   const form = document.getElementById('form-deal');
   form.reset();
@@ -5530,6 +5862,9 @@ async function openDealModal(dealId = null, defaultStage = 'new', defaultType = 
 
   openModal('modal-deal');
   if (window.lucide) lucide.createIcons();
+  } finally {
+    _isOpeningDealModal = false;
+  }
 }
 
 async function loadEmployeesSelectOptions() {
@@ -5806,8 +6141,10 @@ async function loadWarehousePartsOptions(filteredParts = null) {
 
   const firstInStock = partsToRender.find(p => Number(p.quantity || 0) > 0);
   const selectedId = firstInStock ? firstInStock.id : partsToRender[0].id;
+  // Cap <select> options to 80 for snappy DOM rendering (full catalog searchable via #attach-part-search)
+  const cappedParts = partsToRender.slice(0, 80);
 
-  select.innerHTML = partsToRender.map(p => {
+  select.innerHTML = cappedParts.map(p => {
     const qty = Number(p.quantity || 0);
     const isSel = String(p.id) === String(selectedId);
     const unit = getPartUnit(p);
@@ -5817,7 +6154,7 @@ async function loadWarehousePartsOptions(filteredParts = null) {
         ${escapeHtml(p.name)} [${escapeHtml(p.sku)}] — всего: ${qty} ${unit} (Осн: ${wh.main} | Витр: ${wh.showcase} | Дилер 1: ${wh.dealer1}) • ${formatMoney(p.selling_price)}
       </option>
     `;
-  }).join('');
+  }).join('') + (partsToRender.length > 80 ? `<option value="" disabled>— Показано 80 из ${partsToRender.length}. Введите артикул или название в поиск выше —</option>` : '');
 
   if (firstInStock) {
     select.value = String(firstInStock.id);
@@ -6413,6 +6750,14 @@ async function saveDeal(e) {
     closing_outcome: document.getElementById('deal-closing-outcome')?.value || 'success',
   };
 
+  const saveDealBtn = document.getElementById('btn-save-deal');
+  if (saveDealBtn && saveDealBtn.disabled) return;
+  const origSaveDealHtml = saveDealBtn ? saveDealBtn.innerHTML : '';
+  if (saveDealBtn) {
+    saveDealBtn.disabled = true;
+    saveDealBtn.innerHTML = '<span>Сохранение...</span>';
+  }
+
   try {
     let res;
     const reqHeaders = {
@@ -6425,7 +6770,7 @@ async function saveDeal(e) {
         headers: reqHeaders,
         body: JSON.stringify(payload)
       });
-      if (!res.ok) {
+      if (res.status === 405) {
         res = await fetch(`/api/deals/${dealId}`, {
           method: 'POST',
           headers: reqHeaders,
@@ -6473,10 +6818,15 @@ async function saveDeal(e) {
     showToast(dealId ? (isParts ? 'Заказ на запчасти обновлен' : 'Заказ-наряд обновлен') : (isParts ? 'Заказ на запчасти создан' : 'Заказ-наряд создан'));
     closeModal('modal-deal');
     await loadDeals();
-    loadDashboard();
-    if (canUserAccessTab('clients')) loadClients();
+    refreshDashboardIfVisible();
+    if (state.currentTab === 'clients') loadClients();
   } catch (err) {
     showToast(err.message, 'error');
+  } finally {
+    if (saveDealBtn) {
+      saveDealBtn.disabled = false;
+      saveDealBtn.innerHTML = origSaveDealHtml || 'Сохранить наряд';
+    }
   }
 }
 
@@ -8168,6 +8518,14 @@ async function savePart(e) {
     selling_price: parseFloat(document.getElementById('part-selling-price').value) || 0.0,
   };
 
+  const savePartBtn = document.getElementById('btn-save-part');
+  if (savePartBtn && savePartBtn.disabled) return;
+  const origSavePartHtml = savePartBtn ? savePartBtn.innerHTML : '';
+  if (savePartBtn) {
+    savePartBtn.disabled = true;
+    savePartBtn.textContent = 'Сохранение...';
+  }
+
   try {
     let res;
     if (partId) {
@@ -8176,7 +8534,7 @@ async function savePart(e) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      if (!res.ok) {
+      if (res.status === 405) {
         res = await fetch(`/api/parts/${partId}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -8194,17 +8552,35 @@ async function savePart(e) {
     if (!res.ok) throw new Error(data.detail || data.message || 'Ошибка сохранения запчасти');
 
     const savedId = partId ? parseInt(partId) : (data.id || Date.now());
-    crmStore.saveItem('parts', {
+    const savedPartObj = {
       ...payload,
-      id: savedId
-    });
+      id: savedId,
+      _updated_at: Date.now(),
+    };
+    crmStore.saveItem('parts', savedPartObj);
+    const syncSavedPart = (list) => {
+      if (!Array.isArray(list)) return;
+      const idx = list.findIndex(item => Number(item.id) === Number(savedId));
+      if (idx >= 0) list[idx] = { ...list[idx], ...savedPartObj };
+      else list.unshift(savedPartObj);
+    };
+    syncSavedPart(state.parts);
+    syncSavedPart(state.allParts);
 
     showToast(partId ? 'Запчасть обновлена' : 'Запчасть добавлена на склад');
     closeModal('modal-part');
-    await loadParts();
-    loadDashboard();
+    if (state.currentTab === 'warehouse') {
+      renderPartsTable();
+    }
+    updateSidebarCounters();
+    refreshDashboardIfVisible();
   } catch (err) {
     showToast(err.message, 'error');
+  } finally {
+    if (savePartBtn) {
+      savePartBtn.disabled = false;
+      savePartBtn.innerHTML = origSavePartHtml || 'Сохранить';
+    }
   }
 }
 

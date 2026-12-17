@@ -3,6 +3,7 @@
 import os
 import json
 import hashlib
+import queue
 import secrets
 import time
 from datetime import datetime
@@ -74,12 +75,62 @@ DEFAULT_SETTINGS = {
     "auth_logo_url": "",
 }
 
+_CONN_POOL: "queue.LifoQueue[Any]" = queue.LifoQueue(maxsize=12)
+
 def _database_connection():
     if psycopg is None:
         raise RuntimeError("Package psycopg[binary] is not installed")
     if not get_database_url():
         raise RuntimeError("DATABASE_URL is not configured")
     return psycopg.connect(get_database_url(), connect_timeout=15, row_factory=dict_row)
+
+def _acquire_connection():
+    while True:
+        try:
+            conn = _CONN_POOL.get_nowait()
+        except queue.Empty:
+            return _database_connection()
+        try:
+            if getattr(conn, "closed", False) or getattr(conn, "broken", False):
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                continue
+            return conn
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+def _release_connection(conn) -> None:
+    if conn is None:
+        return
+    try:
+        if getattr(conn, "closed", False) or getattr(conn, "broken", False):
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        try:
+            conn.rollback()
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        try:
+            _CONN_POOL.put_nowait(conn)
+        except queue.Full:
+            conn.close()
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def _parse_filters(params: Dict[str, Any]) -> tuple[list[str], list[Any]]:
@@ -126,14 +177,15 @@ def _parse_filters(params: Dict[str, Any]) -> tuple[list[str], list[Any]]:
 
 
 class LocalDatabaseClient:
-    """Small database client preserving the existing repository data API."""
+    """Small database client preserving the existing repository data API with connection pooling."""
 
     def __enter__(self):
-        self.connection = _database_connection()
+        self.connection = _acquire_connection()
         return self
 
     def __exit__(self, *_):
-        self.connection.close()
+        _release_connection(self.connection)
+        self.connection = None
 
     @staticmethod
     def _row_dict(row: Any, columns: Any = None) -> Dict[str, Any]:
@@ -408,6 +460,23 @@ def initialize_schema() -> None:
                 )
                 """
             )
+            # Performance indexes for fast deal/client/part lookups and history queries
+            for idx_sql in (
+                "CREATE INDEX IF NOT EXISTS idx_deals_client_id ON public.deals (client_id)",
+                "CREATE INDEX IF NOT EXISTS idx_deals_equipment_id ON public.deals (equipment_id)",
+                "CREATE INDEX IF NOT EXISTS idx_deals_stage ON public.deals (stage)",
+                "CREATE INDEX IF NOT EXISTS idx_deal_parts_deal_id ON public.deal_parts (deal_id)",
+                "CREATE INDEX IF NOT EXISTS idx_deal_parts_part_id ON public.deal_parts (part_id)",
+                "CREATE INDEX IF NOT EXISTS idx_stock_movements_part_id ON public.stock_movements (part_id)",
+                "CREATE INDEX IF NOT EXISTS idx_stock_movements_deal_id ON public.stock_movements (deal_id)",
+                "CREATE INDEX IF NOT EXISTS idx_equipment_client_id ON public.equipment (client_id)",
+                "CREATE INDEX IF NOT EXISTS idx_tasks_deal_id ON public.tasks (deal_id)",
+                "CREATE INDEX IF NOT EXISTS idx_tasks_client_id ON public.tasks (client_id)",
+            ):
+                try:
+                    connection.execute(idx_sql)
+                except Exception:
+                    pass
         connection.commit()
 
 def ensure_bootstrap_admin() -> None:
@@ -1150,9 +1219,10 @@ def get_crm_client(client_id: int) -> Dict[str, Any]:
                 seen_eq_ids.add(int(eq["id"]))
                 client_eq.append(eq)
 
-        # Also include deals linked to any machine attached to this client
-        for eq_id in list(seen_eq_ids):
-            eq_dl_r = client.get("/deals", params={"equipment_id": f"eq.{eq_id}", "select": "*,equipment(*)", "order": "id.desc"})
+        # Also include deals linked to any machine attached to this client (single batch IN query instead of N+1)
+        if seen_eq_ids:
+            eq_ids_csv = ",".join(str(x) for x in sorted(seen_eq_ids))
+            eq_dl_r = client.get("/deals", params={"equipment_id": f"in.({eq_ids_csv})", "select": "*,equipment(*)", "order": "id.desc"})
             if eq_dl_r.status_code == 200:
                 for d in eq_dl_r.json() or []:
                     did = d.get("id")
@@ -1872,13 +1942,162 @@ def create_part(part_data: Dict[str, Any]) -> Dict[str, Any]:
         enriched["message"] = "Запчасть добавлена на склад"
         return enriched
 
+def _get_part_with_client(client: LocalDatabaseClient, part_id: int) -> Dict[str, Any]:
+    r = client.get("/parts", params={"id": f"eq.{part_id}"})
+    rows = r.json()
+    if not rows:
+        raise KeyError("Запчасть не найдена")
+    return _enrich_part_row(rows[0])
+
 def get_part(part_id: int) -> Dict[str, Any]:
     with get_database_client() as client:
-        r = client.get("/parts", params={"id": f"eq.{part_id}"})
-        rows = r.json()
-        if not rows:
-            raise KeyError("Запчасть не найдена")
-        return _enrich_part_row(rows[0])
+        return _get_part_with_client(client, part_id)
+
+def get_part_sales_history(part_id: int) -> Dict[str, Any]:
+    """On-demand lazy sales history & statistics for a single spare part (zero impact on list_parts)."""
+    with get_database_client() as client:
+        part = _get_part_with_client(client, int(part_id))
+        unit_str = "л" if str(part.get("category") or "").strip() == "Масла и техжидкости" else "шт."
+
+        dp_r = client.get("/deal_parts", params={"part_id": f"eq.{int(part_id)}", "order": "id.desc"})
+        dp_rows = dp_r.json() if dp_r.status_code == 200 else []
+
+        deal_ids = sorted({int(r["deal_id"]) for r in dp_rows if r.get("deal_id") is not None})
+        deals_by_id: Dict[int, Dict[str, Any]] = {}
+        if deal_ids:
+            ids_csv = ",".join(str(x) for x in deal_ids)
+            dl_r = client.get(
+                "/deals",
+                params={"id": f"in.({ids_csv})", "select": "*,clients(name,company,phone)"},
+            )
+            if dl_r.status_code == 200:
+                for d in dl_r.json() or []:
+                    if d.get("id") is not None:
+                        deals_by_id[int(d["id"])] = d
+
+        sm_r = client.get(
+            "/stock_movements",
+            params={"part_id": f"eq.{int(part_id)}", "order": "id.desc", "limit": "150"},
+        )
+        raw_movements = sm_r.json() if sm_r.status_code == 200 else []
+
+        wh_by_dp: Dict[int, str] = {}
+        wh_by_deal: Dict[int, str] = {}
+        total_incoming_qty = 0.0
+        total_outgoing_qty = 0.0
+        movements_out: List[Dict[str, Any]] = []
+
+        for mv in raw_movements:
+            comm = str(mv.get("comment") or "")
+            wh_key = _extract_warehouse_from_movement_comment(comm)
+            wh_label = get_part_warehouse_label(wh_key)
+            m_dp = re.search(r'\[DP:(\d+)\]', comm)
+            if m_dp:
+                dp_k = int(m_dp.group(1))
+                if dp_k not in wh_by_dp:
+                    wh_by_dp[dp_k] = wh_key
+            mv_did = mv.get("deal_id")
+            if mv_did is not None and int(mv_did) not in wh_by_deal:
+                wh_by_deal[int(mv_did)] = wh_key
+
+            q_val = _norm_qty(mv.get("quantity"), 0.0)
+            m_type = str(mv.get("type") or "outgoing").strip().lower()
+            if m_type == "incoming":
+                total_incoming_qty += float(q_val)
+            else:
+                total_outgoing_qty += float(q_val)
+
+            clean_comm = re.sub(r'\[DP:\d+\]\s*', '', comm).strip()
+            movements_out.append({
+                "id": mv.get("id"),
+                "type": m_type,
+                "quantity": q_val,
+                "deal_id": mv_did,
+                "warehouse": wh_key,
+                "warehouse_label": wh_label,
+                "comment": clean_comm,
+                "created_at": str(mv.get("created_at") or ""),
+            })
+
+        sales_history: List[Dict[str, Any]] = []
+        total_sold_qty = 0.0
+        total_revenue = 0.0
+        total_cost = 0.0
+        unique_valid_deals = set()
+        last_sold_at = ""
+
+        for dp in dp_rows:
+            dp_id = int(dp["id"]) if dp.get("id") is not None else 0
+            did = int(dp["deal_id"]) if dp.get("deal_id") is not None else 0
+            deal = deals_by_id.get(did) or {}
+            raw_desc = deal.get("description") or ""
+            _, dtype, _, outcome = parse_deal_description(raw_desc, deal.get("title") or "")
+            stage = str(deal.get("stage") or "").strip().lower()
+            is_cancelled = (stage == "cancelled" or outcome == "failed")
+
+            qty = _norm_qty(dp.get("quantity"), 0.0)
+            s_price = round(_to_float(dp.get("selling_price"), 0.0), 2)
+            p_price = round(_to_float(dp.get("purchase_price"), 0.0), 2)
+            line_total = round(float(qty) * s_price, 2)
+            line_cost = round(float(qty) * p_price, 2)
+            line_profit = round(line_total - line_cost, 2)
+
+            cl = deal.get("clients") or {}
+            wh_key = wh_by_dp.get(dp_id) or wh_by_deal.get(did) or "main"
+            date_str = str(deal.get("completed_at") or deal.get("created_at") or "")
+
+            if not is_cancelled:
+                total_sold_qty += float(qty)
+                total_revenue += line_total
+                total_cost += line_cost
+                if did > 0:
+                    unique_valid_deals.add(did)
+                if date_str and (not last_sold_at or date_str > last_sold_at):
+                    last_sold_at = date_str
+
+            sales_history.append({
+                "deal_part_id": dp_id,
+                "deal_id": did,
+                "deal_title": str(deal.get("title") or f"Сделка #{did}"),
+                "deal_type": dtype,
+                "stage": stage,
+                "is_cancelled": is_cancelled,
+                "client_name": str(cl.get("name") or ""),
+                "client_company": str(cl.get("company") or ""),
+                "responsible": str(deal.get("responsible") or ""),
+                "warehouse": wh_key,
+                "warehouse_label": get_part_warehouse_label(wh_key),
+                "quantity": qty,
+                "selling_price": s_price,
+                "purchase_price": p_price,
+                "line_total": line_total,
+                "line_profit": line_profit,
+                "date": date_str,
+            })
+
+        sales_history.sort(key=lambda x: (x.get("date") or "", int(x.get("deal_part_id") or 0)), reverse=True)
+        total_profit = round(total_revenue - total_cost, 2)
+        margin_pct = round((total_profit / total_revenue) * 100.0, 1) if total_revenue > 0 else 0.0
+        avg_price = round(total_revenue / total_sold_qty, 2) if total_sold_qty > 0 else round(_to_float(part.get("selling_price"), 0.0), 2)
+
+        return {
+            "part": part,
+            "unit": unit_str,
+            "stats": {
+                "total_sold_qty": _norm_qty(total_sold_qty, 0.0),
+                "total_sales_revenue": round(total_revenue, 2),
+                "total_sales_cost": round(total_cost, 2),
+                "total_profit": total_profit,
+                "margin_percent": margin_pct,
+                "deals_count": len(unique_valid_deals),
+                "avg_selling_price": avg_price,
+                "last_sold_at": last_sold_at,
+                "total_incoming_qty": _norm_qty(total_incoming_qty, 0.0),
+                "total_outgoing_qty": _norm_qty(total_outgoing_qty, 0.0),
+            },
+            "sales_history": sales_history,
+            "movements": movements_out[:100],
+        }
 
 def update_part(part_id: int, part_data: Dict[str, Any]) -> Dict[str, Any]:
     with get_database_client() as client:
@@ -1939,7 +2158,7 @@ def update_part(part_id: int, part_data: Dict[str, Any]) -> Dict[str, Any]:
 
 def adjust_part_stock(part_id: int, quantity_change: float, comment: str, warehouse: Optional[str] = "main") -> Dict[str, Any]:
     with get_database_client() as client:
-        p = get_part(part_id)
+        p = _get_part_with_client(client, part_id)
         unit_str = "л" if str(p.get("category") or "").strip() == "Масла и техжидкости" else "шт."
         wh = normalize_part_warehouse(warehouse)
         wh_label = get_part_warehouse_label(wh)
@@ -2232,21 +2451,37 @@ def list_deals(stage: Optional[str] = None, q: Optional[str] = None, deal_type: 
         if r.status_code != 200:
             return []
 
-        parts_response = client.get("/deal_parts", params={"select": "deal_id,quantity,selling_price"})
-        if parts_response.status_code != 200:
-            raise RuntimeError(f"Не удалось загрузить запчасти нарядов: {parts_response.text}")
         parts_by_deal: Dict[int, Any] = {}
         parts_selling_by_deal: Dict[int, float] = {}
-        for part_row in parts_response.json() or []:
-            deal_id = part_row.get("deal_id")
-            if deal_id is None:
-                continue
-            quantity = _norm_qty(part_row.get("quantity"), 0.0)
-            selling_price = round(_to_float(part_row.get("selling_price"), 0.0), 2)
-            parts_by_deal[int(deal_id)] = _norm_qty(_to_float(parts_by_deal.get(int(deal_id), 0)) + float(quantity), 0.0)
-            parts_selling_by_deal[int(deal_id)] = round(
-                parts_selling_by_deal.get(int(deal_id), 0.0) + quantity * selling_price, 2
-            )
+        conn = getattr(client, "connection", None)
+        if conn is not None:
+            try:
+                agg_cur = conn.execute(
+                    "SELECT deal_id, COALESCE(SUM(quantity), 0) AS total_qty, "
+                    "COALESCE(SUM(quantity * selling_price), 0) AS total_selling "
+                    "FROM public.deal_parts WHERE deal_id IS NOT NULL GROUP BY deal_id"
+                )
+                for row in agg_cur.fetchall():
+                    rd = client._row_dict(row, agg_cur.description)
+                    did = int(rd["deal_id"])
+                    parts_by_deal[did] = _norm_qty(rd.get("total_qty"), 0.0)
+                    parts_selling_by_deal[did] = round(_to_float(rd.get("total_selling"), 0.0), 2)
+            except Exception:
+                conn = None
+        if conn is None:
+            parts_response = client.get("/deal_parts", params={"select": "deal_id,quantity,selling_price"})
+            if parts_response.status_code != 200:
+                raise RuntimeError(f"Не удалось загрузить запчасти нарядов: {parts_response.text}")
+            for part_row in parts_response.json() or []:
+                deal_id = part_row.get("deal_id")
+                if deal_id is None:
+                    continue
+                quantity = _norm_qty(part_row.get("quantity"), 0.0)
+                selling_price = round(_to_float(part_row.get("selling_price"), 0.0), 2)
+                parts_by_deal[int(deal_id)] = _norm_qty(_to_float(parts_by_deal.get(int(deal_id), 0)) + float(quantity), 0.0)
+                parts_selling_by_deal[int(deal_id)] = round(
+                    parts_selling_by_deal.get(int(deal_id), 0.0) + quantity * selling_price, 2
+                )
 
         deals = []
         for d in r.json():
@@ -2644,7 +2879,7 @@ def attach_part_to_deal(deal_id: int, part_id: int, quantity: float, warehouse: 
     with get_database_client() as client:
         raw_qty = _to_float(quantity, 1.0)
         qty_to_deduct = _norm_qty(raw_qty if raw_qty > 0 else 1.0, 1.0)
-        p = get_part(part_id)
+        p = _get_part_with_client(client, part_id)
         unit_str = "л" if str(p.get("category") or "").strip() == "Масла и техжидкости" else "шт."
         wh = normalize_part_warehouse(warehouse)
         wh_label = get_part_warehouse_label(wh)
@@ -2730,7 +2965,7 @@ def update_deal_part_quantity(deal_id: int, deal_part_id: int, new_quantity: flo
         wh = normalize_part_warehouse(warehouse or (matched_dp.get("warehouse") if matched_dp else "main"))
         wh_label = get_part_warehouse_label(wh)
 
-        p = get_part(part_id)
+        p = _get_part_with_client(client, part_id)
         unit_str = "л" if str(p.get("category") or "").strip() == "Масла и техжидкости" else "шт."
         stocks = dict(p.get("warehouse_stocks") or {"main": p.get("quantity", 0), "showcase": 0, "dealer1": 0})
         cur_wh_stock = _norm_qty(stocks.get(wh, 0), 0.0)
@@ -2811,7 +3046,7 @@ def remove_part_from_deal(deal_id: int, deal_part_id: int) -> Dict[str, Any]:
         client.delete(f"/deal_parts?id=eq.{deal_part_id}")
 
         # Return stock to the warehouse it was taken from
-        p = get_part(part_id)
+        p = _get_part_with_client(client, part_id)
         stocks = dict(p.get("warehouse_stocks") or {"main": p.get("quantity", 0), "showcase": 0, "dealer1": 0})
         stocks[wh] = _norm_qty(_to_float(stocks.get(wh), 0.0) + float(qty), 0.0)
         serialized_loc, stocks, new_qty = serialize_part_location(p.get("location") or "", warehouse_stocks=stocks)

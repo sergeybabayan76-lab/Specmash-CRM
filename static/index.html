@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.6.8">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.6.9">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.6.8</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.6.9</span>
         </p>
       </div>
 
@@ -266,7 +266,7 @@
         </button>
         <div class="relative w-full">
           <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
-          <input type="text" id="global-search" oninput="handleGlobalSearch(this.value)" placeholder="Поиск по клиентам, технике CASE, нарядам, запчастям..." class="w-full bg-slate-100 hover:bg-slate-200/70 focus:bg-white border border-transparent focus:border-blue-500 rounded-lg pl-9 pr-4 py-1.5 text-xs sm:text-sm transition-all outline-none">
+          <input type="text" id="global-search" oninput="debouncedGlobalSearch(this.value)" placeholder="Поиск по клиентам, технике CASE, нарядам, запчастям..." class="w-full bg-slate-100 hover:bg-slate-200/70 focus:bg-white border border-transparent focus:border-blue-500 rounded-lg pl-9 pr-4 py-1.5 text-xs sm:text-sm transition-all outline-none">
         </div>
       </div>
 
@@ -906,7 +906,7 @@
               <option value="id_asc">🔢 По номеру ID (возрастание ↑)</option>
             </select>
 
-            <input type="text" id="kanban-filter" oninput="renderDeals()" placeholder="Поиск по сделке, клиенту, технике CASE..." class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-blue-500 w-56">
+            <input type="text" id="kanban-filter" oninput="debouncedRenderDeals()" placeholder="Поиск по сделке, клиенту, технике CASE..." class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-blue-500 w-56">
 
             <div id="realtime-status-pill" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium transition-all" title="Синхронизация карточек в реальном времени активна">
               <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
@@ -1005,7 +1005,7 @@
               <option value="agriculture">🌾 Сельхоз</option>
               <option value="construction">🏗️ Строительная</option>
             </select>
-            <input type="text" id="clients-search" oninput="loadClients(this.value)" placeholder="Поиск по ФИО, компании, телефону..." class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-blue-500 w-64">
+            <input type="text" id="clients-search" oninput="debouncedLoadClients(this.value)" placeholder="Поиск по ФИО, компании, телефону..." class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-blue-500 w-64">
             <button onclick="openClientModal()" class="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm">
               <i data-lucide="user-plus" class="w-4 h-4"></i>
               <span>+ Новый клиент</span>
@@ -1048,7 +1048,7 @@
               <option value="Грузовые авто">Грузовые авто</option>
               <option value="Генераторы/ДГУ">Генераторы / ДГУ</option>
             </select>
-            <input type="text" id="equipment-search" oninput="loadEquipment(this.value)" placeholder="Поиск по марке, VIN, клиенту..." class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-blue-500 w-64">
+            <input type="text" id="equipment-search" oninput="debouncedLoadEquipment(this.value)" placeholder="Поиск по марке, VIN, клиенту..." class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-blue-500 w-64">
             <button onclick="openEquipmentModal()" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm">
               <i data-lucide="plus" class="w-4 h-4"></i>
               <span>+ Добавить технику</span>
@@ -1089,7 +1089,7 @@
               <option value="Строительная и коммунальная техника">🏗️ Строительная и коммунальная техника</option>
               <option value="Сельскохозяйственная техника">🌾 Сельскохозяйственная техника</option>
             </select>
-            <input type="text" id="sales-eq-search" oninput="loadSalesEquipment(this.value)" placeholder="Поиск по модели, коду, категории..." class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-indigo-500 w-64">
+            <input type="text" id="sales-eq-search" oninput="debouncedLoadSalesEquipment(this.value)" placeholder="Поиск по модели, коду, категории..." class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-indigo-500 w-64">
             <button onclick="openSalesEquipmentModal()" class="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm">
               <i data-lucide="plus" class="w-4 h-4"></i>
               <span>+ Добавить модель техники</span>
@@ -1142,10 +1142,10 @@
           </div>
           <div class="flex items-center gap-3">
             <label class="flex items-center gap-2 text-xs text-slate-600 cursor-pointer bg-white border border-slate-300 px-3 py-1.5 rounded-lg">
-              <input type="checkbox" id="warehouse-filter-low" onchange="loadParts()" class="rounded text-blue-600 focus:ring-blue-500">
+              <input type="checkbox" id="warehouse-filter-low" onchange="handleWarehouseSearchInput()" class="rounded text-blue-600 focus:ring-blue-500">
               <span>Только мало на складе</span>
             </label>
-            <input type="text" id="warehouse-search" oninput="loadParts(this.value)" placeholder="Поиск по артикулу, названию, ячейке..." class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-blue-500 w-64">
+            <input type="text" id="warehouse-search" oninput="debouncedWarehouseSearch(this.value)" placeholder="Поиск по артикулу, названию, ячейке..." class="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-blue-500 w-64">
             <button onclick="openStockMovementsModal()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1.5">
               <i data-lucide="history" class="w-4 h-4"></i>
               <span>История движений</span>
@@ -1175,6 +1175,7 @@
               <!-- Populated via JS -->
             </tbody>
           </table>
+          <div id="parts-pagination-bar" class="hidden px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 text-xs text-slate-600"></div>
         </div>
       </section>
 
@@ -2451,7 +2452,7 @@
             <div class="relative">
               <input type="text" id="attach-part-search" autocomplete="off"
                      placeholder="Введите код (артикул) или наименование запчасти..."
-                     oninput="handleAttachPartSearch(this.value)"
+                     oninput="debouncedAttachPartSearch(this.value)"
                      class="w-full border border-amber-300 rounded-lg pl-8 pr-8 py-2 text-xs outline-none focus:border-amber-600 focus:bg-white bg-white/95 shadow-xs">
               <i data-lucide="search" class="w-4 h-4 text-amber-500 absolute left-2.5 top-2.5 pointer-events-none"></i>
               <button type="button" id="attach-part-search-clear" onclick="clearAttachPartSearch()" class="hidden absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600">
@@ -2649,10 +2650,115 @@
           <button type="button" id="btn-delete-client" onclick="deleteClient()" class="text-xs text-rose-600 hover:underline font-semibold hidden">Удалить клиента</button>
           <div class="flex gap-2 ml-auto">
             <button type="button" onclick="closeModal('modal-client')" class="px-4 py-2 border border-slate-300 rounded-lg text-sm text-slate-700 hover:bg-slate-100">Отмена</button>
-            <button type="submit" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg text-sm shadow-md">Сохранить</button>
+            <button type="submit" id="btn-save-part" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg text-sm shadow-md">Сохранить</button>
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Part Sales History & Statistics (Lazy-loaded on demand) -->
+  <div id="modal-part-history" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4 modal-overlay overflow-y-auto">
+    <div class="bg-white rounded-2xl max-w-4xl w-full p-6 shadow-2xl border border-slate-100 modal-box my-6 space-y-4">
+      <div class="flex items-start justify-between pb-3 border-b border-slate-100 gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h3 id="part-history-title" class="font-bold text-slate-900 text-lg truncate">История продаж запчасти</h3>
+            <span id="part-history-sku" class="font-mono text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded"></span>
+            <span id="part-history-category" class="text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded"></span>
+          </div>
+          <div id="part-history-stocks-bar" class="mt-1.5 flex items-center gap-2 flex-wrap text-xs text-slate-600"></div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" id="btn-part-history-edit" onclick="editPartFromHistoryModal()" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors">
+            <i data-lucide="edit-3" class="w-3.5 h-3.5"></i>
+            <span>Редактировать</span>
+          </button>
+          <button type="button" onclick="closeModal('modal-part-history')" class="text-slate-400 hover:text-slate-600 p-1"><i data-lucide="x" class="w-5 h-5"></i></button>
+        </div>
+      </div>
+
+      <!-- Loading state -->
+      <div id="part-history-loading" class="hidden py-10 text-center text-xs text-slate-500">
+        Загрузка статистики и истории продаж...
+      </div>
+
+      <!-- Content -->
+      <div id="part-history-content" class="space-y-4">
+        <!-- KPI Cards -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200">
+            <div class="text-[10px] font-bold uppercase text-blue-800">Продано / Списано</div>
+            <div id="ph-stat-sold-qty" class="text-xl font-black font-mono text-blue-950 mt-0.5">0</div>
+            <div id="ph-stat-deals-count" class="text-[11px] text-blue-700 mt-0.5">0 сделок</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+            <div class="text-[10px] font-bold uppercase text-emerald-800">Выручка по продажам</div>
+            <div id="ph-stat-revenue" class="text-xl font-black font-mono text-emerald-950 mt-0.5">0 AMD</div>
+            <div id="ph-stat-avg-price" class="text-[11px] text-emerald-700 mt-0.5">Ср. цена: 0 AMD</div>
+          </div>
+          <div id="ph-stat-profit-card" class="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200">
+            <div class="text-[10px] font-bold uppercase text-indigo-800">Прибыль</div>
+            <div id="ph-stat-profit" class="text-xl font-black font-mono text-indigo-950 mt-0.5">0 AMD</div>
+            <div id="ph-stat-margin" class="text-[11px] text-indigo-700 mt-0.5">0% маржа</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200">
+            <div class="text-[10px] font-bold uppercase text-amber-800">Последняя продажа</div>
+            <div id="ph-stat-last-sold" class="text-base font-black font-mono text-amber-950 mt-1">—</div>
+            <div id="ph-stat-io-summary" class="text-[11px] text-amber-700 mt-0.5">Приход / Расход</div>
+          </div>
+        </div>
+
+        <!-- Tabs: Sales History vs Warehouse Movements -->
+        <div class="flex items-center gap-2 border-b border-slate-200 text-xs font-semibold">
+          <button type="button" id="ph-tab-btn-sales" onclick="switchPartHistoryTab('sales')" class="px-3.5 py-2 border-b-2 border-blue-600 text-blue-600 transition-all flex items-center gap-1.5">
+            <span>История продаж и списаний</span>
+            <span id="ph-sales-count-pill" class="bg-blue-100 text-blue-800 px-1.5 py-0.2 rounded-full font-mono text-[10px]">0</span>
+          </button>
+          <button type="button" id="ph-tab-btn-movements" onclick="switchPartHistoryTab('movements')" class="px-3.5 py-2 border-b-2 border-transparent text-slate-500 hover:text-slate-800 transition-all flex items-center gap-1.5">
+            <span>Движения по складу</span>
+            <span id="ph-movements-count-pill" class="bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded-full font-mono text-[10px]">0</span>
+          </button>
+        </div>
+
+        <!-- Tab 1: Sales History Table -->
+        <div id="ph-tab-sales" class="border border-slate-200 rounded-xl overflow-hidden max-h-80 overflow-y-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead class="bg-slate-50 border-b border-slate-200 text-[10px] text-slate-500 uppercase sticky top-0">
+              <tr>
+                <th class="p-2.5">Дата</th>
+                <th class="p-2.5">Сделка / Наряд</th>
+                <th class="p-2.5">Клиент</th>
+                <th class="p-2.5">Склад</th>
+                <th class="p-2.5 text-right">Кол-во</th>
+                <th class="p-2.5 text-right">Цена</th>
+                <th class="p-2.5 text-right">Сумма</th>
+              </tr>
+            </thead>
+            <tbody id="ph-sales-table-body" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+
+        <!-- Tab 2: Stock Movements Table -->
+        <div id="ph-tab-movements" class="hidden border border-slate-200 rounded-xl overflow-hidden max-h-80 overflow-y-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead class="bg-slate-50 border-b border-slate-200 text-[10px] text-slate-500 uppercase sticky top-0">
+              <tr>
+                <th class="p-2.5">Дата</th>
+                <th class="p-2.5">Операция</th>
+                <th class="p-2.5">Склад</th>
+                <th class="p-2.5 text-right">Кол-во</th>
+                <th class="p-2.5">Комментарий</th>
+              </tr>
+            </thead>
+            <tbody id="ph-movements-table-body" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="flex justify-end pt-2 border-t border-slate-100">
+        <button type="button" onclick="closeModal('modal-part-history')" class="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold">Закрыть</button>
+      </div>
     </div>
   </div>
 
@@ -3010,10 +3116,115 @@
           <button type="button" id="btn-delete-part" onclick="deletePart()" class="text-xs text-rose-600 hover:underline font-semibold hidden">Удалить позицию</button>
           <div class="flex gap-2 ml-auto">
             <button type="button" onclick="closeModal('modal-part')" class="px-4 py-2 border border-slate-300 rounded-lg text-sm text-slate-700 hover:bg-slate-100">Отмена</button>
-            <button type="submit" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg text-sm shadow-md">Сохранить</button>
+            <button type="submit" id="btn-save-part" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg text-sm shadow-md">Сохранить</button>
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Part Sales History & Statistics (Lazy-loaded on demand) -->
+  <div id="modal-part-history" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4 modal-overlay overflow-y-auto">
+    <div class="bg-white rounded-2xl max-w-4xl w-full p-6 shadow-2xl border border-slate-100 modal-box my-6 space-y-4">
+      <div class="flex items-start justify-between pb-3 border-b border-slate-100 gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h3 id="part-history-title" class="font-bold text-slate-900 text-lg truncate">История продаж запчасти</h3>
+            <span id="part-history-sku" class="font-mono text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded"></span>
+            <span id="part-history-category" class="text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded"></span>
+          </div>
+          <div id="part-history-stocks-bar" class="mt-1.5 flex items-center gap-2 flex-wrap text-xs text-slate-600"></div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" id="btn-part-history-edit" onclick="editPartFromHistoryModal()" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors">
+            <i data-lucide="edit-3" class="w-3.5 h-3.5"></i>
+            <span>Редактировать</span>
+          </button>
+          <button type="button" onclick="closeModal('modal-part-history')" class="text-slate-400 hover:text-slate-600 p-1"><i data-lucide="x" class="w-5 h-5"></i></button>
+        </div>
+      </div>
+
+      <!-- Loading state -->
+      <div id="part-history-loading" class="hidden py-10 text-center text-xs text-slate-500">
+        Загрузка статистики и истории продаж...
+      </div>
+
+      <!-- Content -->
+      <div id="part-history-content" class="space-y-4">
+        <!-- KPI Cards -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200">
+            <div class="text-[10px] font-bold uppercase text-blue-800">Продано / Списано</div>
+            <div id="ph-stat-sold-qty" class="text-xl font-black font-mono text-blue-950 mt-0.5">0</div>
+            <div id="ph-stat-deals-count" class="text-[11px] text-blue-700 mt-0.5">0 сделок</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+            <div class="text-[10px] font-bold uppercase text-emerald-800">Выручка по продажам</div>
+            <div id="ph-stat-revenue" class="text-xl font-black font-mono text-emerald-950 mt-0.5">0 AMD</div>
+            <div id="ph-stat-avg-price" class="text-[11px] text-emerald-700 mt-0.5">Ср. цена: 0 AMD</div>
+          </div>
+          <div id="ph-stat-profit-card" class="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200">
+            <div class="text-[10px] font-bold uppercase text-indigo-800">Прибыль</div>
+            <div id="ph-stat-profit" class="text-xl font-black font-mono text-indigo-950 mt-0.5">0 AMD</div>
+            <div id="ph-stat-margin" class="text-[11px] text-indigo-700 mt-0.5">0% маржа</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200">
+            <div class="text-[10px] font-bold uppercase text-amber-800">Последняя продажа</div>
+            <div id="ph-stat-last-sold" class="text-base font-black font-mono text-amber-950 mt-1">—</div>
+            <div id="ph-stat-io-summary" class="text-[11px] text-amber-700 mt-0.5">Приход / Расход</div>
+          </div>
+        </div>
+
+        <!-- Tabs: Sales History vs Warehouse Movements -->
+        <div class="flex items-center gap-2 border-b border-slate-200 text-xs font-semibold">
+          <button type="button" id="ph-tab-btn-sales" onclick="switchPartHistoryTab('sales')" class="px-3.5 py-2 border-b-2 border-blue-600 text-blue-600 transition-all flex items-center gap-1.5">
+            <span>История продаж и списаний</span>
+            <span id="ph-sales-count-pill" class="bg-blue-100 text-blue-800 px-1.5 py-0.2 rounded-full font-mono text-[10px]">0</span>
+          </button>
+          <button type="button" id="ph-tab-btn-movements" onclick="switchPartHistoryTab('movements')" class="px-3.5 py-2 border-b-2 border-transparent text-slate-500 hover:text-slate-800 transition-all flex items-center gap-1.5">
+            <span>Движения по складу</span>
+            <span id="ph-movements-count-pill" class="bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded-full font-mono text-[10px]">0</span>
+          </button>
+        </div>
+
+        <!-- Tab 1: Sales History Table -->
+        <div id="ph-tab-sales" class="border border-slate-200 rounded-xl overflow-hidden max-h-80 overflow-y-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead class="bg-slate-50 border-b border-slate-200 text-[10px] text-slate-500 uppercase sticky top-0">
+              <tr>
+                <th class="p-2.5">Дата</th>
+                <th class="p-2.5">Сделка / Наряд</th>
+                <th class="p-2.5">Клиент</th>
+                <th class="p-2.5">Склад</th>
+                <th class="p-2.5 text-right">Кол-во</th>
+                <th class="p-2.5 text-right">Цена</th>
+                <th class="p-2.5 text-right">Сумма</th>
+              </tr>
+            </thead>
+            <tbody id="ph-sales-table-body" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+
+        <!-- Tab 2: Stock Movements Table -->
+        <div id="ph-tab-movements" class="hidden border border-slate-200 rounded-xl overflow-hidden max-h-80 overflow-y-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead class="bg-slate-50 border-b border-slate-200 text-[10px] text-slate-500 uppercase sticky top-0">
+              <tr>
+                <th class="p-2.5">Дата</th>
+                <th class="p-2.5">Операция</th>
+                <th class="p-2.5">Склад</th>
+                <th class="p-2.5 text-right">Кол-во</th>
+                <th class="p-2.5">Комментарий</th>
+              </tr>
+            </thead>
+            <tbody id="ph-movements-table-body" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="flex justify-end pt-2 border-t border-slate-100">
+        <button type="button" onclick="closeModal('modal-part-history')" class="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold">Закрыть</button>
+      </div>
     </div>
   </div>
 
@@ -3466,9 +3677,9 @@
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.6.8"></script>
+  <script src="/static/app/core/router.js?v=1.2.6.9"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
   <script src="/static/app/pages/index.js?v=1.0.0"></script>
-  <script src="/static/app.js?v=1.2.6.8"></script>
+  <script src="/static/app.js?v=1.2.6.9"></script>
 </body>
 </html>

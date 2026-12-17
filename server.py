@@ -17,6 +17,7 @@ from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Form, Respo
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 # Openpyxl for Excel .xlsx export
@@ -54,7 +55,7 @@ async def enforce_blocked_users_middleware(request: Request, call_next):
     path = request.url.path or ""
     if request.method != "OPTIONS" and path.startswith("/api/") and path not in ("/api/auth/login", "/api/health"):
         raw_uid = (request.headers.get("x-user-id") or "").strip()
-        if raw_uid.isdigit() and database.is_user_blocked(int(raw_uid)):
+        if raw_uid.isdigit() and await run_in_threadpool(database.is_user_blocked, int(raw_uid)):
             online_users.pop(raw_uid, None)
             raw_uname = (request.headers.get("x-user-name") or "").strip().lower()
             if raw_uname:
@@ -525,10 +526,10 @@ async def toggle_user_block(
     if req is not None and req.blocked is not None:
         target_blocked = bool(req.blocked)
     else:
-        target_blocked = not database.is_user_blocked(user_id, force_refresh=True)
+        target_blocked = not (await run_in_threadpool(database.is_user_blocked, user_id, True))
 
     try:
-        result = database.set_user_blocked(user_id, target_blocked)
+        result = await run_in_threadpool(database.set_user_blocked, user_id, target_blocked)
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
@@ -856,12 +857,9 @@ def list_deals(stage: Optional[str] = None, q: Optional[str] = None, deal_type: 
 
 @app.post("/api/deals")
 async def create_deal(deal: DealCreate):
-    res = database.create_deal(deal.model_dump())
-    database._sales_reminder_sync_ts = 0.0
-    try:
-        database.sync_sales_overdue_reminders(force=True)
-    except Exception:
-        pass
+    res = await run_in_threadpool(database.create_deal, deal.model_dump())
+    if deal.deal_type == "sales":
+        database._sales_reminder_sync_ts = 0.0
     # Broadcast to all connected WebSockets
     await manager.broadcast({
         "type": "deal_created",
@@ -887,7 +885,7 @@ async def update_deal_stage(
 ):
     effective_role = check_effective_role(x_user_role, role)
     try:
-        existing = database.get_deal(deal_id)
+        existing = await run_in_threadpool(database.get_deal, deal_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="Сделка не найдена")
 
@@ -898,8 +896,9 @@ async def update_deal_stage(
             detail="Изменение стадии закрытых/оплаченных сделок разрешено только Администратору"
         )
 
-    res = database.update_deal_stage(deal_id, update.stage, closing_outcome=update.closing_outcome)
-    database._sales_reminder_sync_ts = 0.0
+    res = await run_in_threadpool(database.update_deal_stage, deal_id, update.stage, update.closing_outcome)
+    if existing.get("deal_type") == "sales":
+        database._sales_reminder_sync_ts = 0.0
     await manager.broadcast({
         "type": "deal_stage_updated",
         "deal_id": deal_id,
@@ -920,23 +919,20 @@ async def update_deal(
     effective_role = check_effective_role(x_user_role, role)
     effective_uid = check_effective_user_id(x_user_id)
     try:
-        existing = database.get_deal(deal_id)
+        existing = await run_in_threadpool(database.get_deal, deal_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="Сделка не найдена")
 
     # Requirement #5: Forbid changes to closed/paid deals unless admin or granted can_edit_closed_deals
-    if existing.get("stage") in ("completed", "paid", "issued", "closed") and not database.user_has_permission(effective_uid, effective_role, "can_edit_closed_deals"):
+    if existing.get("stage") in ("completed", "paid", "issued", "closed") and not (await run_in_threadpool(database.user_has_permission, effective_uid, effective_role, "can_edit_closed_deals")):
         raise HTTPException(
             status_code=403,
             detail="Редактирование закрытых/оплаченных сделок разрешено только Администратору"
         )
 
-    res = database.update_deal(deal_id, deal.model_dump())
-    database._sales_reminder_sync_ts = 0.0
-    try:
-        database.sync_sales_overdue_reminders(force=True)
-    except Exception:
-        pass
+    res = await run_in_threadpool(database.update_deal, deal_id, deal.model_dump())
+    if deal.deal_type == "sales" or existing.get("deal_type") == "sales":
+        database._sales_reminder_sync_ts = 0.0
     await manager.broadcast({
         "type": "deal_updated",
         "deal_id": deal_id,
@@ -955,18 +951,18 @@ async def delete_deal(
     effective_role = check_effective_role(x_user_role, role)
     effective_uid = check_effective_user_id(x_user_id)
     try:
-        deal = database.get_deal(deal_id)
+        deal = await run_in_threadpool(database.get_deal, deal_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="Сделка не найдена")
 
     # Requirement #1: Only admin (or user with can_delete_deals) can delete completed deals
-    if deal.get("stage") == "completed" and not database.user_has_permission(effective_uid, effective_role, "can_delete_deals"):
+    if deal.get("stage") == "completed" and not (await run_in_threadpool(database.user_has_permission, effective_uid, effective_role, "can_delete_deals")):
         raise HTTPException(
             status_code=403,
             detail="Удаление закрытых сделок (стадии 'Оплачено' / 'Выдано') разрешено только Администратору"
         )
 
-    res = database.delete_deal(deal_id)
+    res = await run_in_threadpool(database.delete_deal, deal_id)
     await manager.broadcast({
         "type": "deal_deleted",
         "deal_id": deal_id
@@ -982,13 +978,13 @@ async def attach_part_to_deal(
 ):
     effective_role = check_effective_role(x_user_role, role)
     try:
-        existing = database.get_deal(deal_id)
+        existing = await run_in_threadpool(database.get_deal, deal_id)
         if existing.get("stage") in ("completed", "paid", "issued", "closed") and effective_role != "admin":
             raise HTTPException(status_code=403, detail="Добавление запчастей в закрытые/оплаченные сделки разрешено только Администратору")
     except KeyError:
         raise HTTPException(status_code=404, detail="Сделка не найдена")
     try:
-        res = database.attach_part_to_deal(deal_id, item.part_id, item.quantity, warehouse=item.warehouse)
+        res = await run_in_threadpool(database.attach_part_to_deal, deal_id, item.part_id, item.quantity, item.warehouse)
         await manager.broadcast({
             "type": "deal_parts_updated",
             "deal_id": deal_id,
@@ -1012,13 +1008,13 @@ async def update_deal_part_quantity(
 ):
     effective_role = check_effective_role(x_user_role, role)
     try:
-        existing = database.get_deal(deal_id)
+        existing = await run_in_threadpool(database.get_deal, deal_id)
         if existing.get("stage") in ("completed", "paid", "issued", "closed") and effective_role != "admin":
             raise HTTPException(status_code=403, detail="Изменение запчастей в закрытых/оплаченных сделках разрешено только Администратору")
     except KeyError:
         raise HTTPException(status_code=404, detail="Сделка не найдена")
     try:
-        res = database.update_deal_part_quantity(deal_id, deal_part_id, item.quantity, warehouse=item.warehouse)
+        res = await run_in_threadpool(database.update_deal_part_quantity, deal_id, deal_part_id, item.quantity, item.warehouse)
         await manager.broadcast({
             "type": "deal_parts_updated",
             "deal_id": deal_id,
@@ -1043,13 +1039,13 @@ async def remove_part_from_deal(
 ):
     effective_role = check_effective_role(x_user_role, role)
     try:
-        existing = database.get_deal(deal_id)
+        existing = await run_in_threadpool(database.get_deal, deal_id)
         if existing.get("stage") in ("completed", "paid", "issued", "closed") and effective_role != "admin":
             raise HTTPException(status_code=403, detail="Удаление запчастей из закрытых/оплаченных сделок разрешено только Администратору")
     except KeyError:
         raise HTTPException(status_code=404, detail="Сделка не найдена")
     try:
-        res = database.remove_part_from_deal(deal_id, deal_part_id)
+        res = await run_in_threadpool(database.remove_part_from_deal, deal_id, deal_part_id)
         await manager.broadcast({
             "type": "deal_parts_updated",
             "deal_id": deal_id,
@@ -1066,6 +1062,15 @@ async def remove_part_from_deal(
 @app.get("/api/parts")
 def list_parts(q: Optional[str] = None, low_stock: bool = False, category: Optional[str] = None):
     return database.list_parts(q=q, low_stock=low_stock, category=category)
+
+@app.get("/api/parts/{part_id}/history")
+def get_part_history_endpoint(part_id: int):
+    try:
+        return database.get_part_sales_history(part_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Запчасть не найдена")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Ошибка загрузки истории запчасти: {str(e)}")
 
 @app.post("/api/parts")
 def create_part(part: PartCreate):
