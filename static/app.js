@@ -1,14 +1,21 @@
 
-// Performance helpers: debounce, rAF coalesced Lucide icons, and smart dashboard refresh
+// Performance helpers: debounce (with .cancel()), rAF coalesced Lucide icons, and smart dashboard refresh
 function debounce(fn, delay = 240) {
   let timer = null;
-  return function debounced(...args) {
+  function debounced(...args) {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
       fn.apply(this, args);
     }, delay);
+  }
+  debounced.cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
   };
+  return debounced;
 }
 
 // Coalesce rapid lucide.createIcons() calls into a single requestAnimationFrame pass
@@ -6120,7 +6127,7 @@ function getWarehousePartsCatalog() {
   return Array.isArray(state.parts) ? state.parts : [];
 }
 
-async function loadWarehousePartsOptions(filteredParts = null) {
+async function loadWarehousePartsOptions(filteredParts = null, preferredPartId = null) {
   if (getWarehousePartsCatalog().length === 0) await loadParts('');
   const select = document.getElementById('attach-part-select');
   if (!select) return;
@@ -6131,22 +6138,33 @@ async function loadWarehousePartsOptions(filteredParts = null) {
     return;
   }
 
-  // Sort in-stock parts first so the first option is available for immediate write-off
+  // Sort in-stock parts first so the first option is available for immediate write-off,
+  // while ALWAYS pinning preferredPartId (e.g., chosen from search suggestions) to index 0!
+  const prefNum = (preferredPartId !== null && preferredPartId !== undefined && preferredPartId !== '')
+    ? Number(preferredPartId)
+    : null;
   const partsToRender = [...baseList].sort((a, b) => {
+    if (prefNum !== null) {
+      const aPref = Number(a.id) === prefNum ? 1 : 0;
+      const bPref = Number(b.id) === prefNum ? 1 : 0;
+      if (aPref !== bPref) return bPref - aPref;
+    }
     const aStock = Number(a.quantity || 0) > 0 ? 1 : 0;
     const bStock = Number(b.quantity || 0) > 0 ? 1 : 0;
     if (aStock !== bStock) return bStock - aStock;
     return Number(b.id || 0) - Number(a.id || 0);
   });
 
-  const firstInStock = partsToRender.find(p => Number(p.quantity || 0) > 0);
-  const selectedId = firstInStock ? firstInStock.id : partsToRender[0].id;
   // Cap <select> options to 80 for snappy DOM rendering (full catalog searchable via #attach-part-search)
   const cappedParts = partsToRender.slice(0, 80);
+  const preferredItem = prefNum !== null ? cappedParts.find(p => Number(p.id) === prefNum) : null;
+  const firstInStock = cappedParts.find(p => Number(p.quantity || 0) > 0);
+  const chosenPart = preferredItem || firstInStock || cappedParts[0];
+  const selectedId = chosenPart ? chosenPart.id : null;
 
   select.innerHTML = cappedParts.map(p => {
     const qty = Number(p.quantity || 0);
-    const isSel = String(p.id) === String(selectedId);
+    const isSel = selectedId !== null && String(p.id) === String(selectedId);
     const unit = getPartUnit(p);
     const wh = getPartWarehouseStocks(p);
     return `
@@ -6156,9 +6174,9 @@ async function loadWarehousePartsOptions(filteredParts = null) {
     `;
   }).join('') + (partsToRender.length > 80 ? `<option value="" disabled>— Показано 80 из ${partsToRender.length}. Введите артикул или название в поиск выше —</option>` : '');
 
-  if (firstInStock) {
-    select.value = String(firstInStock.id);
-    handleAttachPartSelectChange(firstInStock.id);
+  if (selectedId !== null && Number(chosenPart.quantity || 0) > 0) {
+    select.value = String(selectedId);
+    handleAttachPartSelectChange(selectedId);
   }
 }
 
@@ -6225,6 +6243,9 @@ function handleAttachPartSearch(query) {
 }
 
 async function selectAttachPartSuggestion(partId) {
+  if (debouncedAttachPartSearch && typeof debouncedAttachPartSearch.cancel === 'function') {
+    debouncedAttachPartSearch.cancel();
+  }
   const catalog = getWarehousePartsCatalog();
   const part = catalog.find(p => Number(p.id) === Number(partId));
   const searchInput = document.getElementById('attach-part-search');
@@ -6237,8 +6258,9 @@ async function selectAttachPartSuggestion(partId) {
       return;
     }
     if (searchInput) searchInput.value = `[${part.sku}] ${part.name}`;
-    await loadWarehousePartsOptions([part, ...catalog.filter(p => Number(p.id) !== Number(partId))]);
+    await loadWarehousePartsOptions([part, ...catalog.filter(p => Number(p.id) !== Number(partId))], part.id);
     if (select) select.value = String(part.id);
+    handleAttachPartSelectChange(part.id);
   }
   if (suggestionsBox) suggestionsBox.classList.add('hidden');
   const qtyInput = document.getElementById('attach-part-qty');
@@ -6246,6 +6268,9 @@ async function selectAttachPartSuggestion(partId) {
 }
 
 function clearAttachPartSearch() {
+  if (debouncedAttachPartSearch && typeof debouncedAttachPartSearch.cancel === 'function') {
+    debouncedAttachPartSearch.cancel();
+  }
   const searchInput = document.getElementById('attach-part-search');
   if (searchInput) searchInput.value = '';
   const clearBtn = document.getElementById('attach-part-search-clear');
