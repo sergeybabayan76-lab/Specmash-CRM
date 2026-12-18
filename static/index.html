@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.7.2">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.7.3">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.7.2</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.7.3</span>
         </p>
       </div>
 
@@ -746,6 +746,22 @@
                 </div>
                 <p class="text-xs text-slate-500">Показатели выполненных и активных сделок / заказ-нарядов по каждому сотруднику (при нескольких ответственных выручка и себестоимость делятся между ними поровну)</p>
               </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <label for="dash-mechanics-sort" class="text-[11px] font-semibold text-slate-500 whitespace-nowrap">Упорядочить:</label>
+              <select id="dash-mechanics-sort" onchange="setMechanicsRevenueSort(this.value)" class="bg-white border border-purple-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 outline-none focus:border-purple-500 shadow-2xs">
+                <option value="revenue_amd_desc" class="emp-sort-rev-only">💰 Выручка AMD (по убыванию ↓)</option>
+                <option value="revenue_amd_asc" class="emp-sort-rev-only">💰 Выручка AMD (по возрастанию ↑)</option>
+                <option value="revenue_usd_desc" class="emp-sort-rev-only">💵 Выручка USD (по убыванию ↓)</option>
+                <option value="revenue_eur_desc" class="emp-sort-rev-only">💶 Выручка EUR (по убыванию ↓)</option>
+                <option value="profit_amd_desc" class="emp-sort-rev-only">📈 Чистая прибыль AMD (убывание ↓)</option>
+                <option value="avg_amd_desc" class="emp-sort-rev-only">🧾 Средний чек AMD (убывание ↓)</option>
+                <option value="completed_desc">✅ Закрытые сделки (сначала больше ↓)</option>
+                <option value="completed_asc">✅ Закрытые сделки (сначала меньше ↑)</option>
+                <option value="active_desc">⚙️ Сделки в работе (сначала больше ↓)</option>
+                <option value="name_asc">🔤 По имени (А → Я)</option>
+                <option value="name_desc">🔤 По имени (Я → А)</option>
+              </select>
             </div>
           </div>
 
@@ -3677,9 +3693,9 @@
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.7.2"></script>
+  <script src="/static/app/core/router.js?v=1.2.7.3"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
   <script src="/static/app/pages/index.js?v=1.0.0"></script>
-  <script src="/static/app.js?v=1.2.7.2"></script>
+  <script src="/static/app.js?v=1.2.7.3"></script>
 </body>
 </html>

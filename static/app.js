@@ -2501,17 +2501,86 @@ function formatMultiCurrencyProfitCellHtml(revByCurr, profitByCurr, fallbackRev 
   }).join('')}</div>`;
 }
 
+function getMechanicsRevenueSortKey(canViewRev = true) {
+  const saved = state.mechanicsRevenueSort || localStorage.getItem('specmash_mechanics_sort') || (canViewRev ? 'revenue_amd_desc' : 'completed_desc');
+  const revOnlyKeys = ['revenue_amd_desc', 'revenue_amd_asc', 'revenue_usd_desc', 'revenue_eur_desc', 'profit_amd_desc', 'avg_amd_desc'];
+  if (!canViewRev && revOnlyKeys.includes(saved)) {
+    return 'completed_desc';
+  }
+  return saved;
+}
+
+function setMechanicsRevenueSort(sortKey) {
+  state.mechanicsRevenueSort = sortKey || 'revenue_amd_desc';
+  try {
+    localStorage.setItem('specmash_mechanics_sort', state.mechanicsRevenueSort);
+  } catch (e) {}
+  renderMechanicsRevenue(state.dashboard?.mechanics_revenue || []);
+}
+
+function sortMechanicsRevenueList(mechanics, sortKey) {
+  const list = [...(mechanics || [])];
+  const numRev = (m, curr) => Number((m.revenue_by_currency && m.revenue_by_currency[curr]) ?? (curr === 'AMD' ? m.total_revenue : 0) ?? 0);
+  const numProf = (m, curr) => Number((m.profit_by_currency && m.profit_by_currency[curr]) ?? (curr === 'AMD' ? m.net_profit : 0) ?? 0);
+  const numAvg = (m, curr) => Number((m.avg_deal_by_currency && m.avg_deal_by_currency[curr]) ?? (curr === 'AMD' ? m.avg_deal : 0) ?? 0);
+  const cmpName = (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ru', { sensitivity: 'base' });
+
+  list.sort((a, b) => {
+    switch (sortKey) {
+      case 'revenue_amd_asc':
+        return (numRev(a, 'AMD') - numRev(b, 'AMD')) || (Number(a.completed_deals_count || 0) - Number(b.completed_deals_count || 0)) || cmpName(a, b);
+      case 'revenue_usd_desc':
+        return (numRev(b, 'USD') - numRev(a, 'USD')) || (numRev(b, 'AMD') - numRev(a, 'AMD')) || (Number(b.completed_deals_count || 0) - Number(a.completed_deals_count || 0)) || cmpName(a, b);
+      case 'revenue_eur_desc':
+        return (numRev(b, 'EUR') - numRev(a, 'EUR')) || (numRev(b, 'AMD') - numRev(a, 'AMD')) || (Number(b.completed_deals_count || 0) - Number(a.completed_deals_count || 0)) || cmpName(a, b);
+      case 'profit_amd_desc':
+        return (numProf(b, 'AMD') - numProf(a, 'AMD')) || (numProf(b, 'USD') - numProf(a, 'USD')) || (numProf(b, 'EUR') - numProf(a, 'EUR')) || cmpName(a, b);
+      case 'avg_amd_desc':
+        return (numAvg(b, 'AMD') - numAvg(a, 'AMD')) || (numAvg(b, 'USD') - numAvg(a, 'USD')) || (numAvg(b, 'EUR') - numAvg(a, 'EUR')) || cmpName(a, b);
+      case 'completed_desc':
+        return (Number(b.completed_deals_count || 0) - Number(a.completed_deals_count || 0)) || (Number(b.active_deals_count || 0) - Number(a.active_deals_count || 0)) || cmpName(a, b);
+      case 'completed_asc':
+        return (Number(a.completed_deals_count || 0) - Number(b.completed_deals_count || 0)) || (Number(a.active_deals_count || 0) - Number(b.active_deals_count || 0)) || cmpName(a, b);
+      case 'active_desc':
+        return (Number(b.active_deals_count || 0) - Number(a.active_deals_count || 0)) || (Number(b.completed_deals_count || 0) - Number(a.completed_deals_count || 0)) || cmpName(a, b);
+      case 'name_asc':
+        return cmpName(a, b);
+      case 'name_desc':
+        return cmpName(b, a);
+      case 'revenue_amd_desc':
+      default:
+        return (numRev(b, 'AMD') - numRev(a, 'AMD')) || (numRev(b, 'USD') - numRev(a, 'USD')) || (numRev(b, 'EUR') - numRev(a, 'EUR')) || (Number(b.completed_deals_count || 0) - Number(a.completed_deals_count || 0)) || cmpName(a, b);
+    }
+  });
+  return list;
+}
+
 function renderMechanicsRevenue(mechanics) {
   const tbody = document.getElementById('dash-mechanics-revenue-body');
   if (!tbody) return;
   const canViewRev = hasUserPerm('can_view_revenue');
+
+  // Sync sort selector options with financial visibility permission
+  const sortSelect = document.getElementById('dash-mechanics-sort');
+  const effectiveSort = getMechanicsRevenueSortKey(canViewRev);
+  if (sortSelect) {
+    sortSelect.querySelectorAll('.emp-sort-rev-only').forEach(opt => {
+      opt.hidden = !canViewRev;
+      opt.disabled = !canViewRev;
+    });
+    if (sortSelect.value !== effectiveSort) {
+      sortSelect.value = effectiveSort;
+    }
+  }
+
   if (!mechanics || mechanics.length === 0) {
     tbody.innerHTML = `<tr><td colspan="${canViewRev ? 7 : 3}" class="p-6 text-center text-xs text-slate-400">Данные по выполненным сделкам и нарядам сотрудников отсутствуют</td></tr>`;
     return;
   }
 
+  const sortedMechanics = sortMechanicsRevenueList(mechanics, effectiveSort);
   const revColClass = canViewRev ? 'col-emp-revenue' : 'col-emp-revenue hidden';
-  tbody.innerHTML = mechanics.map(m => {
+  tbody.innerHTML = sortedMechanics.map(m => {
     const revHtml = formatMultiCurrencyCellHtml(m.revenue_by_currency, m.total_revenue);
     const costHtml = formatMultiCurrencyCellHtml(m.cost_by_currency, m.total_cost);
     const profitHtml = formatMultiCurrencyProfitCellHtml(m.revenue_by_currency, m.profit_by_currency, m.total_revenue, m.net_profit);
