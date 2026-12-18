@@ -998,6 +998,60 @@ def parse_client_notes(raw_notes: str) -> tuple[str, str, str, str]:
 
     return raw_notes.strip(), inn, bank_name, bank_account
 
+def _client_matches_search_query(
+    c: Dict[str, Any],
+    clean_notes: str,
+    inn: str,
+    contacts_data: Dict[str, Any],
+    term: str,
+) -> bool:
+    q = term.strip().lower()
+    if not q:
+        return True
+    q_digits = re.sub(r"\D", "", q)
+
+    def _phone_matches(raw_phone: Any) -> bool:
+        p_str = str(raw_phone or "")
+        if q in p_str.lower():
+            return True
+        if len(q_digits) >= 3:
+            p_digits = re.sub(r"\D", "", p_str)
+            if p_digits:
+                if q_digits in p_digits or (len(p_digits) >= 6 and p_digits in q_digits):
+                    return True
+                if len(q_digits) >= 8 and len(p_digits) >= 8 and q_digits[-8:] == p_digits[-8:]:
+                    return True
+        return False
+
+    text_fields = [
+        c.get("name"),
+        c.get("company"),
+        c.get("email"),
+        c.get("address"),
+        inn,
+        contacts_data.get("position"),
+        contacts_data.get("secondary_contact"),
+        clean_notes,
+    ]
+    for field in text_fields:
+        if field and q in str(field).lower():
+            return True
+
+    if _phone_matches(c.get("phone")) or _phone_matches(contacts_data.get("secondary_contact")):
+        return True
+
+    for ct in (contacts_data.get("contacts") or []):
+        if not isinstance(ct, dict):
+            continue
+        if q in str(ct.get("name") or "").lower():
+            return True
+        if q in str(ct.get("position") or "").lower():
+            return True
+        if _phone_matches(ct.get("phone")):
+            return True
+
+    return False
+
 def list_clients(q: Optional[str] = None) -> List[Dict[str, Any]]:
     if not get_database_url():
         return []
@@ -1006,13 +1060,21 @@ def list_clients(q: Optional[str] = None) -> List[Dict[str, Any]]:
             "select": "*",
             "order": "id.desc"
         }
-        if q:
-            term = q.strip()
-            params["or"] = f"(name.ilike.*{term}*,company.ilike.*{term}*,phone.ilike.*{term}*,email.ilike.*{term}*)"
+        term = q.strip() if q else ""
 
         r = client.get("/clients", params=params)
         if r.status_code != 200:
             return []
+
+        raw_client_rows = r.json() or []
+        parsed_rows = []
+        for c in raw_client_rows:
+            raw_notes_val = c.get("notes") or ""
+            clean_notes, inn, bank_name, bank_account = parse_client_notes(raw_notes_val)
+            contacts_data = extract_client_contacts_data(raw_notes_val)
+            if term and not _client_matches_search_query(c, clean_notes, inn, contacts_data, term):
+                continue
+            parsed_rows.append((c, clean_notes, inn, bank_name, bank_account, contacts_data))
 
         # Load equipment and deals once to accurately hydrate each client's fleet, deals count, and revenue
         eq_r = client.get("/equipment", params={"select": "*", "order": "id.desc"})
@@ -1053,7 +1115,7 @@ def list_clients(q: Optional[str] = None) -> List[Dict[str, Any]]:
             "parts_paid", "parts_shipped", "sales_delivered"
         }
         clients = []
-        for c in r.json():
+        for c, clean_notes, inn, bank_name, bank_account, contacts_data in parsed_rows:
             cid = int(c["id"]) if c.get("id") is not None else 0
             client_eq_list = list(eq_by_client.get(cid, []))
             seen_eq_ids = {int(e["id"]) for e in client_eq_list if e.get("id") is not None}
@@ -1112,9 +1174,6 @@ def list_clients(q: Optional[str] = None) -> List[Dict[str, Any]]:
             item = dict(c)
             item.pop("equipment", None)
             item.pop("deals", None)
-            raw_notes_val = item.get("notes") or ""
-            clean_notes, inn, bank_name, bank_account = parse_client_notes(raw_notes_val)
-            contacts_data = extract_client_contacts_data(raw_notes_val)
             item["notes"] = clean_notes
             item["inn"] = inn
             item["bank_name"] = bank_name

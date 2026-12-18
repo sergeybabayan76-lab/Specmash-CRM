@@ -3915,11 +3915,17 @@ async function handleDrop(e, newStage) {
 
 async function loadClients(searchQuery = '') {
   if (!state.currentUser || !state.currentUser.id) return;
+  const effectiveQuery = String(searchQuery || '').trim();
   try {
-    const url = searchQuery ? `/api/clients?q=${encodeURIComponent(searchQuery)}` : '/api/clients';
+    const url = effectiveQuery ? `/api/clients?q=${encodeURIComponent(effectiveQuery)}` : '/api/clients';
     const res = await fetch(url);
     const serverClients = await res.json();
-    state.clients = crmStore.mergeWithServer('clients', serverClients);
+    if (!effectiveQuery && Array.isArray(serverClients)) {
+      state.allClients = crmStore.mergeWithServer('clients', serverClients);
+      state.clients = state.allClients;
+    } else if (Array.isArray(serverClients)) {
+      state.clients = serverClients;
+    }
     renderClientsTable();
     updateSidebarCounters();
   } catch (err) {
@@ -5218,13 +5224,33 @@ function handleDealClientSearch(query) {
     return;
   }
 
-  const matches = (state.clients || []).filter(c => {
+  const allSearchClients = (Array.isArray(state.allClients) && state.allClients.length > 0)
+    ? state.allClients
+    : (state.clients || []);
+  const matches = allSearchClients.filter(c => {
     const nameMatch = (c.name || '').toLowerCase().includes(q);
     const companyMatch = (c.company || '').toLowerCase().includes(q);
     const innMatch = (c.inn || '').toLowerCase().includes(q);
+    const secTextMatch = (c.secondary_contact || '').toLowerCase().includes(q);
     const phoneDigits = (c.phone || '').replace(/\D/g, '');
-    const phoneMatch = digits.length >= 2 && phoneDigits.includes(digits);
-    return nameMatch || companyMatch || innMatch || phoneMatch;
+    const phoneMatch = digits.length >= 2 && (
+      phoneDigits.includes(digits) ||
+      (digits.length >= 8 && phoneDigits.length >= 8 && phoneDigits.slice(-8) === digits.slice(-8))
+    );
+    const contactsList = getClientContactsList(c);
+    const extraContactMatch = contactsList.some(ct => {
+      if ((ct.name || '').toLowerCase().includes(q)) return true;
+      if ((ct.position || '').toLowerCase().includes(q)) return true;
+      if ((ct.phone || '').toLowerCase().includes(q)) return true;
+      if (digits.length >= 2) {
+        const ctDig = String(ct.phone || '').replace(/\D/g, '');
+        if (ctDig && (ctDig.includes(digits) || (digits.length >= 8 && ctDig.length >= 8 && ctDig.slice(-8) === digits.slice(-8)))) {
+          return true;
+        }
+      }
+      return false;
+    });
+    return nameMatch || companyMatch || innMatch || secTextMatch || phoneMatch || extraContactMatch;
   });
 
   const exactMatch = matches.some(c =>
@@ -7363,22 +7389,82 @@ function getClientFormPayloadSnapshot() {
   };
 }
 
+function phonesMatchDuplicateJS(phoneA, phoneB) {
+  const a = String(phoneA || '').replace(/\D/g, '');
+  const b = String(phoneB || '').replace(/\D/g, '');
+  if (a.length < 6 || b.length < 6) return false;
+  if (a === b || a.includes(b) || b.includes(a)) return true;
+  if (a.length >= 8 && b.length >= 8 && a.slice(-8) === b.slice(-8)) return true;
+  return false;
+}
+
+function getClientAllPhoneEntriesJS(clientObj) {
+  const entries = [];
+  if (!clientObj) return entries;
+  const seenDigits = new Set();
+
+  const addEntry = (rawPhone, isSecondary, contactName = '') => {
+    const dig = String(rawPhone || '').replace(/\D/g, '');
+    if (dig.length < 6) return;
+    const key = `${isSecondary ? 's' : 'p'}:${dig}`;
+    if (seenDigits.has(key)) return;
+    seenDigits.add(key);
+    entries.push({ phone: String(rawPhone || '').trim(), digits: dig, isSecondary, contactName: String(contactName || '').trim() });
+  };
+
+  addEntry(clientObj.phone, false, clientObj.name || '');
+
+  const contactsList = getClientContactsList(clientObj);
+  contactsList.forEach(ct => {
+    if (ct && ct.phone) {
+      addEntry(ct.phone, true, ct.name || '');
+    }
+  });
+
+  // Also extract any standalone phone numbers from legacy secondary_contact text
+  const secStr = String(clientObj.secondary_contact || '');
+  if (secStr) {
+    const phoneChunks = secStr.match(/(?:\+?\d[\d\s\-()]{5,}\d)/g) || [];
+    phoneChunks.forEach(ch => addEntry(ch, true, ''));
+  }
+
+  return entries;
+}
+
 function findClientDuplicates(formData, excludeClientId = null) {
   const name = (formData.name || '').trim().toLowerCase();
   const companyRaw = (formData.company || '').trim().toLowerCase();
   const companyNorm = normalizeCompanyNameJS(formData.company || '');
-  const phone = String(formData.phone || '').replace(/\D/g, '');
   const inn = normalizeInnJS(formData.inn || '');
 
-  if (name.length < 3 && companyRaw.length < 2 && phone.length < 5 && inn.length < 4) {
+  // Gather ALL entered phones: primary phone + any additional contacts' phones
+  const inputPhones = [];
+  const primaryPhoneDig = String(formData.phone || '').replace(/\D/g, '');
+  if (primaryPhoneDig.length >= 6) {
+    inputPhones.push({ digits: primaryPhoneDig, raw: String(formData.phone || '').trim(), isSecondaryInput: false });
+  }
+  (Array.isArray(formData.contacts) ? formData.contacts : []).forEach(ct => {
+    const ctDig = String(ct?.phone || '').replace(/\D/g, '');
+    if (ctDig.length >= 6) {
+      inputPhones.push({ digits: ctDig, raw: String(ct.phone || '').trim(), isSecondaryInput: true });
+    }
+  });
+
+  if (name.length < 3 && companyRaw.length < 2 && inputPhones.length === 0 && inn.length < 4) {
     return [];
   }
 
+  const clientsPool = (Array.isArray(state.allClients) && state.allClients.length > 0)
+    ? state.allClients
+    : (state.clients || []);
+
   const results = [];
-  (state.clients || []).forEach(c => {
+  clientsPool.forEach(c => {
     if (excludeClientId && Number(c.id) === Number(excludeClientId)) return;
     const reasons = [];
     let isCompanyOrInn = false;
+    let isPhoneMatch = false;
+    let matchedExtraPhoneInfo = '';
 
     // 1. INN match
     if (inn.length >= 4 && c.inn) {
@@ -7402,12 +7488,30 @@ function findClientDuplicates(formData, excludeClientId = null) {
       }
     }
 
-    // 3. Phone match
-    if (phone.length >= 6 && c.phone) {
-      const cPhone = String(c.phone || '').replace(/\D/g, '');
-      if (cPhone && (cPhone.includes(phone) || phone.includes(cPhone))) {
-        reasons.push('Телефон');
+    // 3. Phone match (compares primary & additional form phones against primary & ALL additional contact phones of existing client)
+    if (inputPhones.length > 0) {
+      const existingPhones = getClientAllPhoneEntriesJS(c);
+      let matchedPrimary = false;
+      let matchedSecondary = false;
+      for (const inPh of inputPhones) {
+        for (const exPh of existingPhones) {
+          if (phonesMatchDuplicateJS(inPh.digits, exPh.digits)) {
+            isPhoneMatch = true;
+            if (exPh.isSecondary || inPh.isSecondaryInput) {
+              matchedSecondary = true;
+              if (!matchedExtraPhoneInfo) {
+                matchedExtraPhoneInfo = exPh.contactName
+                  ? `${exPh.contactName} (${exPh.phone})`
+                  : exPh.phone;
+              }
+            } else {
+              matchedPrimary = true;
+            }
+          }
+        }
       }
+      if (matchedPrimary) reasons.push('Телефон');
+      if (matchedSecondary) reasons.push('Телефон (доп. контакт)');
     }
 
     // 4. Exact Name match
@@ -7418,12 +7522,16 @@ function findClientDuplicates(formData, excludeClientId = null) {
     }
 
     if (reasons.length > 0) {
-      results.push({ client: c, reasons, isCompanyOrInn });
+      results.push({ client: c, reasons, isCompanyOrInn, isPhoneMatch, matchedExtraPhoneInfo });
     }
   });
 
-  // Sort Company/INN matches first
-  results.sort((a, b) => (b.isCompanyOrInn ? 1 : 0) - (a.isCompanyOrInn ? 1 : 0));
+  // Sort Company/INN and Phone matches first
+  results.sort((a, b) => {
+    const scoreA = (a.isCompanyOrInn ? 2 : 0) + (a.isPhoneMatch ? 1 : 0);
+    const scoreB = (b.isCompanyOrInn ? 2 : 0) + (b.isPhoneMatch ? 1 : 0);
+    return scoreB - scoreA;
+  });
   return results;
 }
 
@@ -7543,6 +7651,7 @@ function checkClientDuplicate() {
             </div>
             <div class="text-[11px] text-amber-900 mt-0.5">
               <span>Тел: <span class="font-mono">${escapeHtml(d.phone || '—')}</span></span>
+              ${item.matchedExtraPhoneInfo ? `<span> • Доп. контакт: <span class="font-mono font-bold">${escapeHtml(item.matchedExtraPhoneInfo)}</span></span>` : ''}
               ${d.inn ? `<span class="font-mono font-bold"> • ИНН: ${escapeHtml(d.inn)}</span>` : ''}
             </div>
           </div>
@@ -7851,13 +7960,13 @@ function addClientContactRow(contact = {}) {
   row.className = 'client-contact-row grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white p-2 rounded-lg border border-blue-200 shadow-2xs';
   row.innerHTML = `
     <div class="sm:col-span-5">
-      <input type="text" class="client-contact-name w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-blue-500" placeholder="Имя и Фамилия (напр. Петросян Карен)" value="${escapeHtml(contact.name || '')}">
+      <input type="text" oninput="checkClientDuplicate()" class="client-contact-name w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-blue-500" placeholder="Имя и Фамилия (напр. Петросян Карен)" value="${escapeHtml(contact.name || '')}">
     </div>
     <div class="sm:col-span-4">
       <input type="text" class="client-contact-position w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-blue-500" placeholder="Должность (напр. Гл. инженер)" value="${escapeHtml(contact.position || '')}">
     </div>
     <div class="sm:col-span-2">
-      <input type="text" class="client-contact-phone w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-blue-500 font-mono" placeholder="Телефон" value="${escapeHtml(contact.phone || '')}">
+      <input type="text" oninput="checkClientDuplicate()" class="client-contact-phone w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-blue-500 font-mono" placeholder="Телефон" value="${escapeHtml(contact.phone || '')}">
     </div>
     <div class="sm:col-span-1 flex justify-end">
       <button type="button" onclick="removeClientContactRow(this)" class="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors" title="Удалить контакт">
@@ -7874,6 +7983,7 @@ function removeClientContactRow(btn) {
   const row = btn && btn.closest('.client-contact-row');
   if (row) row.remove();
   syncClientContactsEmptyState();
+  checkClientDuplicate();
 }
 
 function collectClientContactsFromForm() {
@@ -7985,9 +8095,9 @@ async function saveClient(e, forceCreateDuplicate = false) {
   const clientId = document.getElementById('client-id').value;
   const payload = getClientFormPayloadSnapshot();
 
-  // Check for Company / Legal Entity or INN match before saving to prevent duplicates
+  // Check for Company / Legal Entity, INN, or Phone (primary & additional contacts) match before saving to prevent duplicates
   if (!forceCreateDuplicate) {
-    const strongDuplicates = findClientDuplicates(payload, clientId || null).filter(m => m.isCompanyOrInn);
+    const strongDuplicates = findClientDuplicates(payload, clientId || null).filter(m => m.isCompanyOrInn || m.isPhoneMatch);
     if (strongDuplicates.length > 0) {
       openDuplicateMergePrompt(strongDuplicates, payload, clientId || null);
       return;
