@@ -2465,6 +2465,42 @@ function renderCriticalParts(parts, targetRows = 6) {
   container.innerHTML = renderedRows.join('');
 }
 
+function formatMultiCurrencyCellHtml(byCurr, fallbackVal = 0) {
+  if (!byCurr || typeof byCurr !== 'object') {
+    return `<div class="whitespace-nowrap">${formatMoney(fallbackVal || 0, 'AMD')}</div>`;
+  }
+  const entries = [
+    { key: 'AMD', val: Number(byCurr.AMD || 0) },
+    { key: 'USD', val: Number(byCurr.USD || 0) },
+    { key: 'EUR', val: Number(byCurr.EUR || 0) },
+  ].filter(e => Math.abs(e.val) > 0);
+
+  if (entries.length === 0) {
+    return `<div class="whitespace-nowrap">${formatMoney(0, 'AMD')}</div>`;
+  }
+  return `<div class="space-y-0.5 whitespace-nowrap">${entries.map(e => `<div>${formatMoney(e.val, e.key)}</div>`).join('')}</div>`;
+}
+
+function formatMultiCurrencyProfitCellHtml(revByCurr, profitByCurr, fallbackRev = 0, fallbackProfit = 0) {
+  if (!profitByCurr || typeof profitByCurr !== 'object') {
+    const margin = fallbackRev > 0 ? Math.round((fallbackProfit / fallbackRev) * 100) : 0;
+    return `<div class="whitespace-nowrap">${formatMoney(fallbackProfit || 0, 'AMD')} <span class="text-[10px] text-emerald-500 font-normal">(${margin}%)</span></div>`;
+  }
+  const entries = ['AMD', 'USD', 'EUR'].map(key => {
+    const rev = Number((revByCurr && revByCurr[key]) || 0);
+    const prof = Number(profitByCurr[key] || 0);
+    return { key, rev, prof };
+  }).filter(e => Math.abs(e.rev) > 0 || Math.abs(e.prof) > 0);
+
+  if (entries.length === 0) {
+    return `<div class="whitespace-nowrap">${formatMoney(0, 'AMD')} <span class="text-[10px] text-emerald-500 font-normal">(0%)</span></div>`;
+  }
+  return `<div class="space-y-0.5 whitespace-nowrap">${entries.map(e => {
+    const mPct = e.rev > 0 ? Math.round((e.prof / e.rev) * 100) : 0;
+    return `<div>${formatMoney(e.prof, e.key)} <span class="text-[10px] text-emerald-500 font-normal">(${mPct}%)</span></div>`;
+  }).join('')}</div>`;
+}
+
 function renderMechanicsRevenue(mechanics) {
   const tbody = document.getElementById('dash-mechanics-revenue-body');
   if (!tbody) return;
@@ -2476,7 +2512,10 @@ function renderMechanicsRevenue(mechanics) {
 
   const revColClass = canViewRev ? 'col-emp-revenue' : 'col-emp-revenue hidden';
   tbody.innerHTML = mechanics.map(m => {
-    const margin = m.total_revenue > 0 ? Math.round((m.net_profit / m.total_revenue) * 100) : 0;
+    const revHtml = formatMultiCurrencyCellHtml(m.revenue_by_currency, m.total_revenue);
+    const costHtml = formatMultiCurrencyCellHtml(m.cost_by_currency, m.total_cost);
+    const profitHtml = formatMultiCurrencyProfitCellHtml(m.revenue_by_currency, m.profit_by_currency, m.total_revenue, m.net_profit);
+    const avgHtml = formatMultiCurrencyCellHtml(m.avg_deal_by_currency, m.avg_deal);
     return `
       <tr class="hover:bg-purple-50/40 transition-colors">
         <td class="p-3 text-xs font-sans">
@@ -2497,17 +2536,16 @@ function renderMechanicsRevenue(mechanics) {
           </span>
         </td>
         <td class="p-3 text-right text-xs font-bold text-blue-700 ${revColClass}">
-          ${formatMoney(m.total_revenue)}
+          ${revHtml}
         </td>
         <td class="p-3 text-right text-xs text-slate-500 ${revColClass}">
-          ${formatMoney(m.total_cost)}
+          ${costHtml}
         </td>
         <td class="p-3 text-right text-xs font-bold text-emerald-600 ${revColClass}">
-          ${formatMoney(m.net_profit)}
-          <span class="text-[10px] text-emerald-500 font-normal">(${margin}%)</span>
+          ${profitHtml}
         </td>
         <td class="p-3 text-right text-xs font-medium text-slate-700 ${revColClass}">
-          ${formatMoney(m.avg_deal)}
+          ${avgHtml}
         </td>
       </tr>
     `;

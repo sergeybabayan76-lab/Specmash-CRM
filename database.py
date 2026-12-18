@@ -3725,26 +3725,36 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
         sales_monthly_data = list(sales_monthly_map.values())
 
         # Employees Revenue & Efficiency Breakdown
-        # Splits revenue and cost equally among all responsible employees when multiple are assigned to a deal
-        mechanics_map: Dict[str, Dict[str, Any]] = {}
-        all_users_lookup: Dict[str, Dict[str, Any]] = {}
-        for u in users:
-            uid = str(u.get("id"))
-            u_entry = {
-                "user_id": u.get("id"),
-                "name": u.get("full_name") or u.get("username"),
-                "username": u.get("username") or "",
+        # Splits revenue and cost equally among all responsible employees when multiple are assigned to a deal,
+        # and keeps AMD / USD / EUR strictly separated without mixing currencies.
+        def _new_emp_entry(user_id_val: Any, name_val: str, username_val: str) -> Dict[str, Any]:
+            return {
+                "user_id": user_id_val,
+                "name": name_val,
+                "username": username_val,
                 "completed_deals_count": 0,
                 "completed_deals_share": 0.0,
                 "active_deals_count": 0,
                 "total_revenue": 0.0,
                 "total_cost": 0.0,
                 "net_profit": 0.0,
-                "avg_deal": 0.0
+                "avg_deal": 0.0,
+                "revenue_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
+                "cost_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
+                "profit_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
+                "deals_count_by_currency": {"AMD": 0, "USD": 0, "EUR": 0},
+                "avg_deal_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
             }
-            all_users_lookup[uid] = u_entry
+
+        mechanics_map: Dict[str, Dict[str, Any]] = {}
+        all_users_lookup: Dict[str, Dict[str, Any]] = {}
+        for u in users:
+            uid = str(u.get("id"))
+            u_name = u.get("full_name") or u.get("username") or ""
+            u_uname = u.get("username") or ""
+            all_users_lookup[uid] = {"user_id": u.get("id"), "name": u_name, "username": u_uname}
             if u.get("role") in ("mechanic", "sales_manager", "manager", "moderator"):
-                mechanics_map[uid] = dict(u_entry)
+                mechanics_map[uid] = _new_emp_entry(u.get("id"), u_name, u_uname)
 
         for d in deals:
             resp_raw = (d.get("responsible") or "").strip()
@@ -3757,6 +3767,9 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
 
             d_amt = _to_float(d.get("amount"), 0.0)
             d_cost = _to_float(d.get("cost"), 0.0)
+            d_curr = str(d.get("currency") or "AMD").strip().upper()
+            if d_curr not in ("AMD", "USD", "EUR"):
+                d_curr = "AMD"
             matched_keys: List[str] = []
             seen_keys = set()
 
@@ -3772,7 +3785,7 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
                     for uid, udata in all_users_lookup.items():
                         if resp_lower == udata["name"].lower() or (udata["username"] and resp_lower == udata["username"].lower()):
                             if uid not in mechanics_map:
-                                mechanics_map[uid] = dict(udata)
+                                mechanics_map[uid] = _new_emp_entry(udata["user_id"], udata["name"], udata["username"])
                             matched_key = uid
                             break
                 # 2. Substring fallback match
@@ -3787,25 +3800,14 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
                         u_name = udata["name"].lower()
                         if resp_lower in u_name or u_name in resp_lower:
                             if uid not in mechanics_map:
-                                mechanics_map[uid] = dict(udata)
+                                mechanics_map[uid] = _new_emp_entry(udata["user_id"], udata["name"], udata["username"])
                             matched_key = uid
                             break
 
                 if not matched_key:
                     matched_key = f"resp_{resp_lower}"
                     if matched_key not in mechanics_map:
-                        mechanics_map[matched_key] = {
-                            "user_id": None,
-                            "name": resp,
-                            "username": resp,
-                            "completed_deals_count": 0,
-                            "completed_deals_share": 0.0,
-                            "active_deals_count": 0,
-                            "total_revenue": 0.0,
-                            "total_cost": 0.0,
-                            "net_profit": 0.0,
-                            "avg_deal": 0.0
-                        }
+                        mechanics_map[matched_key] = _new_emp_entry(None, resp, resp)
 
                 if matched_key not in seen_keys:
                     seen_keys.add(matched_key)
@@ -3827,18 +3829,40 @@ def get_dashboard_metrics(year: Optional[str] = None, month: Optional[str] = Non
                     entry["completed_deals_share"] += (1.0 / share_count)
                     entry["total_revenue"] += share_amt
                     entry["total_cost"] += share_cost
+                    entry["revenue_by_currency"][d_curr] += share_amt
+                    entry["cost_by_currency"][d_curr] += share_cost
+                    entry["deals_count_by_currency"][d_curr] += 1
                 elif stage_norm not in closed_stages and not is_failed:
                     entry["active_deals_count"] += 1
 
         mechanics_revenue = list(mechanics_map.values())
         for m in mechanics_revenue:
+            m["revenue_by_currency"] = {ck: round(cv, 2) for ck, cv in m["revenue_by_currency"].items()}
+            m["cost_by_currency"] = {ck: round(cv, 2) for ck, cv in m["cost_by_currency"].items()}
+            m["profit_by_currency"] = {
+                ck: round(m["revenue_by_currency"][ck] - m["cost_by_currency"][ck], 2)
+                for ck in ("AMD", "USD", "EUR")
+            }
+            m["avg_deal_by_currency"] = {
+                ck: (round(m["revenue_by_currency"][ck] / m["deals_count_by_currency"][ck], 2) if m["deals_count_by_currency"][ck] > 0 else 0.0)
+                for ck in ("AMD", "USD", "EUR")
+            }
             m["net_profit"] = round(m["total_revenue"] - m["total_cost"], 2)
             m["total_revenue"] = round(m["total_revenue"], 2)
             m["total_cost"] = round(m["total_cost"], 2)
             m["completed_deals_share"] = round(m.get("completed_deals_share", 0.0), 2)
             m["avg_deal"] = round(m["total_revenue"] / m["completed_deals_count"], 2) if m["completed_deals_count"] > 0 else 0.0
 
-        mechanics_revenue.sort(key=lambda x: (x["total_revenue"], x["completed_deals_count"]), reverse=True)
+        mechanics_revenue.sort(
+            key=lambda x: (
+                1 if any(v > 0 for v in x["revenue_by_currency"].values()) else 0,
+                x["completed_deals_count"],
+                x["revenue_by_currency"]["AMD"],
+                x["revenue_by_currency"]["USD"],
+                x["revenue_by_currency"]["EUR"],
+            ),
+            reverse=True,
+        )
 
         return {
             "total_revenue": round(total_rev, 2),

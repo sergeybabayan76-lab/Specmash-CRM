@@ -1301,8 +1301,10 @@ def generate_table_xlsx(table: str) -> bytes:
         ws_emp = wb.create_sheet(title='Выручка по сотрудникам')
         emp_headers = [
             'Сотрудник', 'Закрыто нарядов / сделок', 'В работе',
-            'Выручка (с учетом деления, AMD)', 'Себестоимость (AMD)',
-            'Чистая прибыль (AMD)', 'Средний чек (AMD)'
+            'Выручка (AMD)', 'Выручка (USD)', 'Выручка (EUR)',
+            'Себестоимость (AMD)',
+            'Чистая прибыль (AMD)', 'Прибыль (USD)', 'Прибыль (EUR)',
+            'Средний чек (AMD)', 'Средний чек (USD)', 'Средний чек (EUR)'
         ]
         ws_emp.append(emp_headers)
         ws_emp.row_dimensions[1].height = 28
@@ -1313,14 +1315,24 @@ def generate_table_xlsx(table: str) -> bytes:
             cell.border = thin_border
         metrics = database.get_dashboard_metrics()
         for idx_emp, emp in enumerate(metrics.get('mechanics_revenue', []), 2):
+            rbc = emp.get('revenue_by_currency') or {}
+            cbc = emp.get('cost_by_currency') or {}
+            pbc = emp.get('profit_by_currency') or {}
+            abc = emp.get('avg_deal_by_currency') or {}
             ws_emp.append([
                 emp.get('name', ''),
                 emp.get('completed_deals_count', 0),
                 emp.get('active_deals_count', 0),
-                float(emp.get('total_revenue') or 0.0),
-                float(emp.get('total_cost') or 0.0),
-                float(emp.get('net_profit') or 0.0),
-                float(emp.get('avg_deal') or 0.0),
+                float(rbc.get('AMD') or 0.0),
+                float(rbc.get('USD') or 0.0),
+                float(rbc.get('EUR') or 0.0),
+                float(cbc.get('AMD') or 0.0),
+                float(pbc.get('AMD') or 0.0),
+                float(pbc.get('USD') or 0.0),
+                float(pbc.get('EUR') or 0.0),
+                float(abc.get('AMD') or 0.0),
+                float(abc.get('USD') or 0.0),
+                float(abc.get('EUR') or 0.0),
             ])
             ws_emp.row_dimensions[idx_emp].height = 20
             for cell in ws_emp[idx_emp]:
