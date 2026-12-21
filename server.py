@@ -1493,6 +1493,15 @@ if __name__ == "__main__":
 def get_top_parts(limit: int = 10, year: Optional[str] = None, month: Optional[str] = None):
     return database.get_top_sold_parts(limit=limit, year=year, month=month)
 
+@app.get("/api/dashboard/top-sales-equipment")
+def get_top_sales_equipment(
+    limit: int = 10,
+    category: Optional[str] = "all",
+    year: Optional[str] = None,
+    month: Optional[str] = None,
+):
+    return database.get_top_sold_sales_equipment(limit=limit, category=category, year=year, month=month)
+
 @app.get("/api/equipment/{eq_id}/history")
 def get_equipment_history_endpoint(eq_id: int):
     return database.get_equipment_history(eq_id)

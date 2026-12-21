@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.7.3">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.7.4">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.7.3</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.7.4</span>
         </p>
       </div>
 
@@ -817,6 +817,84 @@
                 </tr>
               </thead>
               <tbody id="top-parts-table-body" class="divide-y divide-slate-100 font-sans">
+                <!-- Populated via JS -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Top Sold Equipment Widget for Sales Department (by Model & Category, Multi-Currency) -->
+        <div id="dash-top-sales-equipment-section" class="bg-white rounded-2xl border border-indigo-200/90 p-6 shadow-sm space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span class="p-2 bg-indigo-50 text-indigo-600 rounded-xl"><i data-lucide="tractor" class="w-5 h-5"></i></span>
+              <div>
+                <h3 class="font-bold text-slate-900 text-base">Топ продаваемой техники (Отдел продаж)</h3>
+                <p class="text-xs text-slate-500">Учет и статистика продаж спецтехники по каждой позиции и категории</p>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <!-- Category Filter -->
+              <div class="inline-flex p-1 bg-slate-100 rounded-xl text-xs font-semibold gap-1">
+                <button type="button" id="btn-top-sales-cat-all" onclick="setTopSalesEquipmentCategory('all')" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white shadow-xs font-bold transition-all">🚜 Все</button>
+                <button type="button" id="btn-top-sales-cat-construction" onclick="setTopSalesEquipmentCategory('construction')" class="px-2.5 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition-all">🏗️ Строительная</button>
+                <button type="button" id="btn-top-sales-cat-agriculture" onclick="setTopSalesEquipmentCategory('agriculture')" class="px-2.5 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition-all">🌾 Сельхоз</button>
+              </div>
+              <!-- Quantity selector buttons: 10 / 20 / 50 / 100 -->
+              <div class="inline-flex p-1 bg-slate-100 rounded-xl text-xs font-semibold gap-1">
+                <button type="button" id="btn-top-sales-10" onclick="setTopSalesEquipmentLimit(10)" class="px-3 py-1 rounded-lg bg-white text-indigo-600 shadow-xs font-bold transition-all">Топ 10</button>
+                <button type="button" id="btn-top-sales-20" onclick="setTopSalesEquipmentLimit(20)" class="px-3 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition-all">Топ 20</button>
+                <button type="button" id="btn-top-sales-50" onclick="setTopSalesEquipmentLimit(50)" class="px-3 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition-all">Топ 50</button>
+                <button type="button" id="btn-top-sales-100" onclick="setTopSalesEquipmentLimit(100)" class="px-3 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition-all">Топ 100</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Per-Category Sales Summary Strip -->
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div onclick="setTopSalesEquipmentCategory('all')" class="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200/80 hover:border-indigo-400 cursor-pointer transition-all">
+              <div class="flex items-center justify-between font-bold text-indigo-900">
+                <span>🚜 Вся спецтехника</span>
+                <span id="top-sales-cat-all-units" class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 font-mono text-[11px]">0 ед.</span>
+              </div>
+              <div id="top-sales-cat-all-rev" class="font-mono font-bold text-indigo-950 text-sm mt-1 revenue-amount-only">0 AMD</div>
+              <div id="top-sales-cat-all-meta" class="text-[11px] text-slate-500 mt-1">Сделок: 0 • В работе: 0 ед. • Позиций: 0</div>
+            </div>
+
+            <div onclick="setTopSalesEquipmentCategory('construction')" class="p-3 rounded-xl bg-amber-50/50 border border-amber-200/80 hover:border-amber-400 cursor-pointer transition-all">
+              <div class="flex items-center justify-between font-bold text-amber-900">
+                <span>🏗️ Строительная и коммунальная</span>
+                <span id="top-sales-cat-constr-units" class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-mono text-[11px]">0 ед.</span>
+              </div>
+              <div id="top-sales-cat-constr-rev" class="font-mono font-bold text-slate-900 text-sm mt-1 revenue-amount-only">0 AMD</div>
+              <div id="top-sales-cat-constr-meta" class="text-[11px] text-slate-500 mt-1">Сделок: 0 • В работе: 0 ед. • Позиций: 0</div>
+            </div>
+
+            <div onclick="setTopSalesEquipmentCategory('agriculture')" class="p-3 rounded-xl bg-emerald-50/50 border border-emerald-200/80 hover:border-emerald-400 cursor-pointer transition-all">
+              <div class="flex items-center justify-between font-bold text-emerald-900">
+                <span>🌾 Сельскохозяйственная</span>
+                <span id="top-sales-cat-agri-units" class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-mono text-[11px]">0 ед.</span>
+              </div>
+              <div id="top-sales-cat-agri-rev" class="font-mono font-bold text-slate-900 text-sm mt-1 revenue-amount-only">0 AMD</div>
+              <div id="top-sales-cat-agri-meta" class="text-[11px] text-slate-500 mt-1">Сделок: 0 • В работе: 0 ед. • Позиций: 0</div>
+            </div>
+          </div>
+
+          <div id="top-sales-equipment-container" class="overflow-x-auto max-h-80 overflow-y-auto border border-slate-100 rounded-xl shadow-inner">
+            <table class="w-full text-left text-xs">
+              <thead class="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px] z-10">
+                <tr>
+                  <th class="p-3 w-12 text-center">#</th>
+                  <th class="p-3">Код / Артикул</th>
+                  <th class="p-3">Модель техники</th>
+                  <th class="p-3">Категория</th>
+                  <th class="p-3 text-center">Продано (ед.)</th>
+                  <th class="p-3 text-center">В работе</th>
+                  <th id="top-sales-eq-rev-th" class="p-3 text-right revenue-amount-only">Выручка</th>
+                  <th class="p-3 text-right">Последняя продажа</th>
+                </tr>
+              </thead>
+              <tbody id="top-sales-equipment-table-body" class="divide-y divide-slate-100 font-sans">
                 <!-- Populated via JS -->
               </tbody>
             </table>
@@ -3693,9 +3771,9 @@
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.7.3"></script>
+  <script src="/static/app/core/router.js?v=1.2.7.4"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
   <script src="/static/app/pages/index.js?v=1.0.0"></script>
-  <script src="/static/app.js?v=1.2.7.3"></script>
+  <script src="/static/app.js?v=1.2.7.4"></script>
 </body>
 </html>

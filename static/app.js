@@ -2113,8 +2113,11 @@ async function loadDashboard() {
       renderMechanicsRevenue(data.mechanics_revenue || []);
     }
 
-    // Requirement #7: Load Top Sold Parts widget
-    await loadTopSoldParts(state.topPartsLimit || 10);
+    // Requirement #7: Load Top Sold Parts & Top Sold Sales Equipment widgets in parallel
+    await Promise.all([
+      loadTopSoldParts(state.topPartsLimit || 10),
+      loadTopSoldSalesEquipment(),
+    ]);
 
     if (window.lucide) lucide.createIcons();
   } catch (err) {
@@ -9232,6 +9235,129 @@ async function loadTopSoldParts(limit = null) {
     }).join('');
   } catch (err) {
     console.error('Error loading top parts:', err);
+  }
+}
+
+// --- 2b. Dashboard Top Sold Sales Equipment (by Model & Category, Multi-Currency) ---
+function setTopSalesEquipmentLimit(limit) {
+  state.topSalesEquipmentLimit = limit;
+  [10, 20, 50, 100].forEach(l => {
+    const btn = document.getElementById(`btn-top-sales-${l}`);
+    if (!btn) return;
+    if (l === limit) {
+      btn.className = 'px-3 py-1 rounded-lg bg-white text-indigo-600 shadow-xs font-bold transition-all';
+    } else {
+      btn.className = 'px-3 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition-all';
+    }
+  });
+  loadTopSoldSalesEquipment(limit, state.topSalesEquipmentCategory || 'all');
+}
+
+function setTopSalesEquipmentCategory(categoryKey) {
+  state.topSalesEquipmentCategory = categoryKey || 'all';
+  ['all', 'construction', 'agriculture'].forEach(k => {
+    const btn = document.getElementById(`btn-top-sales-cat-${k}`);
+    if (!btn) return;
+    if (k === state.topSalesEquipmentCategory) {
+      btn.className = 'px-2.5 py-1 rounded-lg bg-indigo-600 text-white shadow-xs font-bold transition-all';
+    } else {
+      btn.className = 'px-2.5 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition-all';
+    }
+  });
+  loadTopSoldSalesEquipment(state.topSalesEquipmentLimit || 10, state.topSalesEquipmentCategory);
+}
+
+async function loadTopSoldSalesEquipment(limit = null, category = null) {
+  const tbody = document.getElementById('top-sales-equipment-table-body');
+  if (!tbody) return;
+  const effectiveLimit = limit || state.topSalesEquipmentLimit || 10;
+  const effectiveCategory = category || state.topSalesEquipmentCategory || 'all';
+  const canViewRev = hasUserPerm('can_view_revenue');
+
+  const revTh = document.getElementById('top-sales-eq-rev-th');
+  if (revTh) revTh.classList.toggle('hidden', !canViewRev);
+
+  try {
+    const { year, month } = getDashboardPeriodParams();
+    const qs = new URLSearchParams({
+      limit: String(effectiveLimit),
+      category: effectiveCategory,
+    });
+    if (year && year !== 'all') qs.set('year', year);
+    if (month && month !== 'all') qs.set('month', month);
+
+    const res = await fetch(`/api/dashboard/top-sales-equipment?${qs.toString()}`);
+    if (!res.ok) {
+      tbody.innerHTML = `<tr><td colspan="${canViewRev ? 8 : 7}" class="p-6 text-center text-slate-400">Не удалось загрузить статистику продаж техники</td></tr>`;
+      return;
+    }
+    const payload = await res.json();
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    const cats = payload.categories || {};
+
+    // Update category summary cards
+    const fillCatCard = (prefix, cObj) => {
+      const dataObj = cObj || { sold_units: 0, deals_count: 0, active_units: 0, models_count: 0, revenue_by_currency: { AMD: 0, USD: 0, EUR: 0 } };
+      const uEl = document.getElementById(`top-sales-cat-${prefix}-units`);
+      const rEl = document.getElementById(`top-sales-cat-${prefix}-rev`);
+      const mEl = document.getElementById(`top-sales-cat-${prefix}-meta`);
+      if (uEl) uEl.textContent = `${dataObj.sold_units || 0} ед.`;
+      if (rEl) {
+        rEl.classList.toggle('hidden', !canViewRev);
+        rEl.textContent = formatMultiCurrencyBreakdown(dataObj.revenue_by_currency);
+      }
+      if (mEl) {
+        mEl.textContent = `Сделок: ${dataObj.deals_count || 0} • В работе: ${dataObj.active_units || 0} ед. • Позиций: ${dataObj.models_count || 0}`;
+      }
+    };
+    fillCatCard('all', cats.all);
+    fillCatCard('constr', cats.construction);
+    fillCatCard('agri', cats.agriculture);
+
+    if (items.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="${canViewRev ? 8 : 7}" class="p-6 text-center text-slate-400">Данные по продажам спецтехники за выбранный период отсутствуют</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = items.map((item, idx) => {
+      let rankBadge = `<span class="font-mono text-slate-500 font-bold">${idx + 1}</span>`;
+      if (idx === 0) rankBadge = '<span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-400 text-amber-950 font-bold text-xs shadow-xs">🥇</span>';
+      else if (idx === 1) rankBadge = '<span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-300 text-slate-900 font-bold text-xs shadow-xs">🥈</span>';
+      else if (idx === 2) rankBadge = '<span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-600 text-white font-bold text-xs shadow-xs">🥉</span>';
+
+      const isAgri = item.category_key === 'agriculture';
+      const catBadge = isAgri
+        ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-semibold whitespace-nowrap">🌾 Сельхоз</span>'
+        : '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold whitespace-nowrap">🏗️ Строительная</span>';
+
+      const revCellHtml = canViewRev
+        ? `<td class="p-3 text-right font-mono font-bold text-indigo-700">${formatMultiCurrencyCellHtml(item.revenue_by_currency, 0)}</td>`
+        : '';
+
+      const nameHtml = item.sales_equipment_id
+        ? `<button type="button" onclick="openSalesEquipmentModal(${item.sales_equipment_id})" class="font-bold text-slate-800 hover:text-indigo-700 hover:underline text-left">${escapeHtml(item.name)}</button>`
+        : `<span class="font-bold text-slate-800">${escapeHtml(item.name)}</span>`;
+
+      return `
+        <tr class="hover:bg-indigo-50/40 transition-colors">
+          <td class="p-3 text-center">${rankBadge}</td>
+          <td class="p-3 font-mono font-bold text-indigo-700 whitespace-nowrap">${escapeHtml(item.sku_code || '—')}</td>
+          <td class="p-3">${nameHtml}</td>
+          <td class="p-3">${catBadge}</td>
+          <td class="p-3 text-center font-mono">
+            <span class="font-bold text-slate-900 text-sm">${item.sold_count || 0} ед.</span>
+            ${Number(item.deals_count || 0) > 0 ? `<div class="text-[10px] text-slate-400">${item.deals_count} сд.</div>` : ''}
+          </td>
+          <td class="p-3 text-center font-mono">
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${Number(item.active_count || 0) > 0 ? 'bg-blue-50 text-blue-700 border border-blue-200' : 'text-slate-400'}">${item.active_count || 0} ед.</span>
+          </td>
+          ${revCellHtml}
+          <td class="p-3 text-right font-mono text-slate-500 whitespace-nowrap">${item.last_sold_at ? formatDate(item.last_sold_at) : '—'}</td>
+        </tr>
+      `;
+    }).join('');
+  } catch (err) {
+    console.error('Error loading top sales equipment:', err);
   }
 }
 

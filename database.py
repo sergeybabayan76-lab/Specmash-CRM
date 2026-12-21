@@ -4126,6 +4126,272 @@ def get_top_sold_parts(limit: int = 10, year: Optional[str] = None, month: Optio
         results.sort(key=lambda x: (x["sold_count"], x["total_revenue"], x["unit_price"]), reverse=True)
         return results[:max(1, int(limit or 10))]
 
+def get_top_sold_sales_equipment(
+    limit: int = 10,
+    category: Optional[str] = None,
+    year: Optional[str] = None,
+    month: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Aggregates Sales Dept equipment sales statistics by individual model/position and by category
+    (Строительная и коммунальная техника / Сельскохозяйственная техника), strictly separated by currency (AMD/USD/EUR).
+    """
+    empty_cats = {
+        "all": {
+            "label": "Вся спецтехника",
+            "sold_units": 0,
+            "deals_count": 0,
+            "active_units": 0,
+            "models_count": 0,
+            "revenue_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
+        },
+        "construction": {
+            "label": "Строительная и коммунальная техника",
+            "sold_units": 0,
+            "deals_count": 0,
+            "active_units": 0,
+            "models_count": 0,
+            "revenue_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
+        },
+        "agriculture": {
+            "label": "Сельскохозяйственная техника",
+            "sold_units": 0,
+            "deals_count": 0,
+            "active_units": 0,
+            "models_count": 0,
+            "revenue_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
+        },
+    }
+    if not DATABASE_READY:
+        return {"items": [], "categories": empty_cats, "total_models": 0}
+
+    with get_database_client() as client:
+        _ensure_sales_equipment_table(client)
+        eq_r = client.get("/sales_equipment", params={"select": "*", "order": "id.desc"})
+        raw_catalog = eq_r.json() if eq_r.status_code == 200 else []
+        catalog_items = [_enrich_sales_equipment_vat(row) for row in raw_catalog]
+
+        deals_r = client.get("/deals", params={"select": "id,title,stage,amount,description,created_at,completed_at", "order": "id.desc"})
+        raw_deals = deals_r.json() if deals_r.status_code == 200 else []
+
+        closed_stages = ("completed", "ready", "invoiced", "paid", "issued", "closed", "parts_paid", "parts_shipped", "sales_delivered")
+        filter_year: Optional[int] = int(year) if (year and str(year).strip().isdigit()) else None
+        filter_month: Optional[int] = int(month) if (month and str(month).strip().isdigit() and 1 <= int(month) <= 12) else None
+
+        def _cat_key(cat_name: str) -> str:
+            return "agriculture" if normalize_sales_equipment_category(cat_name) == "Сельскохозяйственная техника" else "construction"
+
+        catalog_by_id: Dict[int, Dict[str, Any]] = {}
+        catalog_by_name: Dict[str, Dict[str, Any]] = {}
+        items_agg: Dict[str, Dict[str, Any]] = {}
+
+        for item in catalog_items:
+            cid = int(item["id"])
+            cat_label = normalize_sales_equipment_category(item.get("category"))
+            ck = _cat_key(cat_label)
+            catalog_by_id[cid] = item
+            nm_low = (item.get("name") or "").strip().lower()
+            if nm_low and nm_low not in catalog_by_name:
+                catalog_by_name[nm_low] = item
+            key = f"cat_{cid}"
+            items_agg[key] = {
+                "sales_equipment_id": cid,
+                "sku_code": item.get("sku_code") or f"EQ-{cid}",
+                "name": item.get("name") or f"Модель #{cid}",
+                "category": cat_label,
+                "category_key": ck,
+                "catalog_price": round(_to_float(item.get("selling_price"), 0.0), 2),
+                "catalog_currency": item.get("currency") or "AMD",
+                "sold_count": 0.0,
+                "deals_count": 0,
+                "active_count": 0.0,
+                "revenue_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
+                "last_sold_at": "",
+                "_deal_ids": set(),
+            }
+
+        cat_deal_sets: Dict[str, set] = {"all": set(), "construction": set(), "agriculture": set()}
+        categories = {
+            k: {
+                **v,
+                "revenue_by_currency": dict(v["revenue_by_currency"]),
+            }
+            for k, v in empty_cats.items()
+        }
+
+        def _ensure_custom_agg(name_val: str, cat_label: str) -> str:
+            clean_nm = (name_val or "Спецтехника").strip()
+            ck = _cat_key(cat_label)
+            key = f"custom_{clean_nm.lower()}"
+            if key not in items_agg:
+                items_agg[key] = {
+                    "sales_equipment_id": None,
+                    "sku_code": "—",
+                    "name": clean_nm,
+                    "category": normalize_sales_equipment_category(cat_label),
+                    "category_key": ck,
+                    "catalog_price": 0.0,
+                    "catalog_currency": "AMD",
+                    "sold_count": 0.0,
+                    "deals_count": 0,
+                    "active_count": 0.0,
+                    "revenue_by_currency": {"AMD": 0.0, "USD": 0.0, "EUR": 0.0},
+                    "last_sold_at": "",
+                    "_deal_ids": set(),
+                }
+            return key
+
+        for d in raw_deals:
+            raw_desc = d.get("description") or ""
+            _, dtype, _, outcome = parse_deal_description(raw_desc, d.get("title") or "")
+            if dtype != "sales":
+                continue
+            stage_norm = str(d.get("stage") or "").strip().lower()
+            if outcome == "failed" or stage_norm == "cancelled":
+                continue
+
+            if filter_year is not None or filter_month is not None:
+                yr, mo = _extract_deal_year_month(d, closed_stages)
+                if filter_year is not None and yr != filter_year:
+                    continue
+                if filter_month is not None and mo != filter_month:
+                    continue
+
+            is_completed = stage_norm in closed_stages
+            deal_id = int(d["id"]) if d.get("id") is not None else 0
+            deal_amt = _to_float(d.get("amount"), 0.0)
+            s_eq_id, s_eq_name = extract_deal_sales_equipment(raw_desc)
+            s_extra = extract_deal_sales_extra(raw_desc)
+            curr = str(s_extra.get("currency") or "AMD").strip().upper()
+            if curr not in ("AMD", "USD", "EUR"):
+                curr = "AMD"
+            deal_date = str(d.get("completed_at") or d.get("created_at") or "")
+            s_items = s_extra.get("sales_items") or []
+
+            resolved_lines: List[tuple[str, float, float, str]] = []
+            if s_items:
+                raw_sub = sum(_to_float(it.get("price"), 0.0) * _to_float(it.get("quantity"), 1.0) for it in s_items)
+                for it in s_items:
+                    it_qty = float(_norm_qty(it.get("quantity"), 1.0))
+                    if it_qty <= 0:
+                        it_qty = 1.0
+                    if raw_sub > 0:
+                        it_share = deal_amt * ((_to_float(it.get("price"), 0.0) * it_qty) / raw_sub)
+                    else:
+                        it_share = deal_amt / len(s_items)
+
+                    it_se_id = it.get("sales_equipment_id")
+                    it_name = str(it.get("name") or "").strip()
+                    matched_cat_item = None
+                    if it_se_id is not None and str(it_se_id).isdigit() and int(it_se_id) in catalog_by_id:
+                        matched_cat_item = catalog_by_id[int(it_se_id)]
+                    elif it_name and it_name.lower() in catalog_by_name:
+                        matched_cat_item = catalog_by_name[it_name.lower()]
+
+                    if matched_cat_item:
+                        agg_key = f"cat_{int(matched_cat_item['id'])}"
+                        ck = items_agg[agg_key]["category_key"]
+                    else:
+                        cat_label = normalize_sales_equipment_category(it.get("category") or it_name)
+                        agg_key = _ensure_custom_agg(it_name or d.get("title") or f"Сделка #{deal_id}", cat_label)
+                        ck = items_agg[agg_key]["category_key"]
+                    resolved_lines.append((agg_key, it_qty, it_share, ck))
+            else:
+                matched_cat_item = None
+                if s_eq_id is not None and int(s_eq_id) in catalog_by_id:
+                    matched_cat_item = catalog_by_id[int(s_eq_id)]
+                elif s_eq_name and s_eq_name.strip().lower() in catalog_by_name:
+                    matched_cat_item = catalog_by_name[s_eq_name.strip().lower()]
+
+                if matched_cat_item:
+                    agg_key = f"cat_{int(matched_cat_item['id'])}"
+                    ck = items_agg[agg_key]["category_key"]
+                else:
+                    fallback_name = (s_eq_name or d.get("title") or f"Сделка #{deal_id}").strip()
+                    cat_label = normalize_sales_equipment_category(fallback_name)
+                    agg_key = _ensure_custom_agg(fallback_name, cat_label)
+                    ck = items_agg[agg_key]["category_key"]
+                resolved_lines.append((agg_key, 1.0, deal_amt, ck))
+
+            for agg_key, qty_val, rev_share, ck in resolved_lines:
+                entry = items_agg[agg_key]
+                if is_completed:
+                    entry["sold_count"] += qty_val
+                    entry["revenue_by_currency"][curr] += rev_share
+                    if deal_id:
+                        entry["_deal_ids"].add(deal_id)
+                        cat_deal_sets["all"].add(deal_id)
+                        cat_deal_sets[ck].add(deal_id)
+                    if deal_date and (not entry["last_sold_at"] or deal_date > entry["last_sold_at"]):
+                        entry["last_sold_at"] = deal_date
+                    categories["all"]["sold_units"] += qty_val
+                    categories[ck]["sold_units"] += qty_val
+                    categories["all"]["revenue_by_currency"][curr] += rev_share
+                    categories[ck]["revenue_by_currency"][curr] += rev_share
+                else:
+                    entry["active_count"] += qty_val
+                    categories["all"]["active_units"] += qty_val
+                    categories[ck]["active_units"] += qty_val
+
+        # Finalize category summaries
+        for ck in ("all", "construction", "agriculture"):
+            categories[ck]["sold_units"] = _norm_qty(categories[ck]["sold_units"], 0.0)
+            categories[ck]["active_units"] = _norm_qty(categories[ck]["active_units"], 0.0)
+            categories[ck]["deals_count"] = len(cat_deal_sets[ck])
+            categories[ck]["revenue_by_currency"] = {
+                c_k: round(c_v, 2) for c_k, c_v in categories[ck]["revenue_by_currency"].items()
+            }
+            if ck == "all":
+                categories[ck]["models_count"] = len(items_agg)
+            else:
+                categories[ck]["models_count"] = sum(1 for v in items_agg.values() if v["category_key"] == ck)
+
+        # Normalize requested category filter
+        cat_filter = str(category or "all").strip().lower()
+        if cat_filter in ("строительная", "строительная и коммунальная техника"):
+            cat_filter = "construction"
+        elif cat_filter in ("сельхоз", "сельскохозяйственная техника"):
+            cat_filter = "agriculture"
+        elif cat_filter not in ("all", "construction", "agriculture"):
+            cat_filter = "all"
+
+        results = []
+        for entry in items_agg.values():
+            if cat_filter != "all" and entry["category_key"] != cat_filter:
+                continue
+            rev_bc = {c_k: round(c_v, 2) for c_k, c_v in entry["revenue_by_currency"].items()}
+            results.append({
+                "sales_equipment_id": entry["sales_equipment_id"],
+                "sku_code": entry["sku_code"],
+                "name": entry["name"],
+                "category": entry["category"],
+                "category_key": entry["category_key"],
+                "catalog_price": entry["catalog_price"],
+                "catalog_currency": entry["catalog_currency"],
+                "sold_count": _norm_qty(entry["sold_count"], 0.0),
+                "deals_count": len(entry["_deal_ids"]),
+                "active_count": _norm_qty(entry["active_count"], 0.0),
+                "revenue_by_currency": rev_bc,
+                "last_sold_at": entry["last_sold_at"],
+            })
+
+        results.sort(
+            key=lambda x: (
+                float(x["sold_count"]),
+                int(x["deals_count"]),
+                float(x["revenue_by_currency"]["USD"]),
+                float(x["revenue_by_currency"]["EUR"]),
+                float(x["revenue_by_currency"]["AMD"]),
+                float(x["active_count"]),
+            ),
+            reverse=True,
+        )
+        return {
+            "items": results[:max(1, int(limit or 10))],
+            "categories": categories,
+            "total_models": len(results),
+        }
+
 def get_equipment_history(eq_id: int) -> Dict[str, Any]:
     if not DATABASE_READY:
         return {"equipment_id": eq_id, "deals": [], "parts": [], "total_deals": 0, "total_spent": 0.0, "total_parts_count": 0}
