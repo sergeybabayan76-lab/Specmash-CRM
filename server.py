@@ -15,7 +15,7 @@ from typing import Optional, List, Dict, Any
 
 from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Form, Response, Request, WebSocket, WebSocketDisconnect, Header
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse, JSONResponse
+from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse, JSONResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
@@ -370,18 +370,26 @@ class WhatsAppConfigUpdate(BaseModel):
     access_token: Optional[str] = None
     whatsapp_sender_name: Optional[str] = ""
     sender_name: Optional[str] = None
+    whatsapp_verify_token: Optional[str] = ""
+    verify_token: Optional[str] = None
 
 class WhatsAppSendRequest(BaseModel):
     phone: str
-    message: str
+    message: Optional[str] = ""
+    message_type: Optional[str] = None
     template_name: Optional[str] = None
+    template_language: Optional[str] = "ru"
+    template_params: Optional[List[str]] = None
 
 class WhatsAppBroadcastRequest(BaseModel):
     recipient_type: str = "all"
     equipment_interest_filter: Optional[str] = "all"
     client_ids: Optional[List[int]] = None
-    message: str
+    message: Optional[str] = ""
+    message_type: Optional[str] = None
     template_name: Optional[str] = None
+    template_language: Optional[str] = "ru"
+    template_params: Optional[List[str]] = None
 
 class UserPermissionsUpdate(BaseModel):
     permissions: Dict[str, Any]
@@ -1534,7 +1542,10 @@ def get_whatsapp_config_endpoint():
         "waba_id": s.get("whatsapp_waba_id") or "",
         "access_token": masked_token,
         "has_token": bool(token and token != "EAAGdummyTokenTest"),
-        "sender_name": s.get("whatsapp_sender_name") or "СТО Спецмаш"
+        "sender_name": s.get("whatsapp_sender_name") or "СТО Спецмаш",
+        "verify_token": database.get_whatsapp_verify_token(),
+        "webhook_path": "/api/marketing/whatsapp/webhook",
+        "api_version": database.WHATSAPP_GRAPH_API_VERSION,
     }
 
 @app.post("/api/marketing/whatsapp/config")
@@ -1546,18 +1557,36 @@ def update_whatsapp_config_endpoint(
     effective_role = check_effective_role(x_user_role, role)
     if effective_role != "admin":
         raise HTTPException(status_code=403, detail="Настройка WhatsApp API разрешена только Администратору")
-    phone_id = cfg.whatsapp_phone_number_id or cfg.phone_number_id or ""
-    waba = cfg.whatsapp_waba_id or cfg.waba_id or ""
-    tok = cfg.whatsapp_access_token or cfg.access_token or ""
-    sender = cfg.whatsapp_sender_name or cfg.sender_name or ""
+    phone_id = (cfg.whatsapp_phone_number_id or cfg.phone_number_id or "").strip()
+    waba = (cfg.whatsapp_waba_id or cfg.waba_id or "").strip()
+    tok = (cfg.whatsapp_access_token or cfg.access_token or "").strip()
+    sender = (cfg.whatsapp_sender_name or cfg.sender_name or "").strip()
+    verify_tok = (cfg.whatsapp_verify_token or cfg.verify_token or "").strip()
 
     database.save_setting("whatsapp_phone_number_id", phone_id)
     database.save_setting("whatsapp_waba_id", waba)
     if tok and "..." not in tok:
-        database.save_setting("whatsapp_access_token", tok.strip())
+        database.save_setting("whatsapp_access_token", tok)
     if sender:
-        database.save_setting("whatsapp_sender_name", sender.strip())
+        database.save_setting("whatsapp_sender_name", sender)
+    if verify_tok:
+        database.save_setting("whatsapp_verify_token", verify_tok)
     return {"success": True, "message": "Настройки WhatsApp успешно сохранены"}
+
+@app.post("/api/marketing/whatsapp/test-connection")
+def test_whatsapp_connection_endpoint(
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+    role: Optional[str] = None
+):
+    return database.test_whatsapp_connection()
+
+def _personalize_wa_text(raw: str, client_name: str, company: str) -> str:
+    return (
+        str(raw or "")
+        .replace("{Имя}", client_name)
+        .replace("{Компания}", company)
+        .replace("{СТО}", "СТО Спецмаш")
+    )
 
 @app.post("/api/marketing/whatsapp/send")
 def send_whatsapp_single(
@@ -1565,7 +1594,18 @@ def send_whatsapp_single(
     x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
     role: Optional[str] = None
 ):
-    return database.send_whatsapp_message(req.phone, req.message, req.template_name)
+    eff_params = None
+    if isinstance(req.template_params, list):
+        eff_params = [_personalize_wa_text(p, "Тестовый клиент", "СТО Спецмаш") for p in req.template_params if str(p or "").strip()]
+    eff_msg = _personalize_wa_text(req.message or "", "Тестовый клиент", "СТО Спецмаш")
+    return database.send_whatsapp_message(
+        to_phone=req.phone,
+        message_text=eff_msg,
+        template_name=req.template_name,
+        template_language=req.template_language or "ru",
+        template_params=eff_params,
+        message_type=req.message_type,
+    )
 
 @app.post("/api/marketing/whatsapp/broadcast")
 def send_whatsapp_broadcast(
@@ -1573,6 +1613,15 @@ def send_whatsapp_broadcast(
     x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
     role: Optional[str] = None
 ):
+    eff_type = str(req.message_type or "").strip().lower()
+    if eff_type not in ("template", "text"):
+        eff_type = "template" if (req.template_name or "").strip() else "text"
+
+    if eff_type == "template" and not (req.template_name or "").strip():
+        raise HTTPException(status_code=400, detail="Для шаблонной рассылки укажите имя шаблона Meta (template_name)")
+    if eff_type == "text" and not (req.message or "").strip():
+        raise HTTPException(status_code=400, detail="Введите текст сообщения для рассылки")
+
     clients = database.list_clients()
     targets = []
     if req.recipient_type == "all":
@@ -1610,27 +1659,72 @@ def send_whatsapp_broadcast(
         phone = c.get("phone")
         client_name = c.get("name") or "Уважаемый клиент"
         company = c.get("company") or ""
-        personalized = req.message.replace("{Имя}", client_name).replace("{Компания}", company).replace("{СТО}", "СТО Спецмаш")
-        res = database.send_whatsapp_message(phone, personalized, req.template_name)
+        personalized_msg = _personalize_wa_text(req.message or "", client_name, company)
+        personalized_params = None
+        if isinstance(req.template_params, list):
+            personalized_params = [
+                _personalize_wa_text(p, client_name, company)
+                for p in req.template_params
+                if str(p or "").strip()
+            ]
+        res = database.send_whatsapp_message(
+            to_phone=phone,
+            message_text=personalized_msg,
+            template_name=req.template_name,
+            template_language=req.template_language or "ru",
+            template_params=personalized_params,
+            message_type=eff_type,
+        )
         results.append({
             "client_id": c.get("id"),
             "client_name": client_name,
             "company": company,
             "phone": phone,
-            "status": "success" if res.get("success") else "failed",
+            "clean_phone": res.get("log", {}).get("clean_phone") or database.normalize_whatsapp_phone(phone),
+            "status": res.get("status") or ("accepted" if res.get("success") else "failed"),
+            "wamid": res.get("wamid") or "",
             "detail": res.get("log", {}).get("detail") or res.get("error", "")
         })
 
+    accepted_count = len([r for r in results if r["status"] in ("accepted", "sent", "delivered", "read", "simulated")])
     return {
         "success": True,
+        "message_type": eff_type,
+        "template_name": req.template_name if eff_type == "template" else None,
         "total_targets": len(targets),
-        "sent_count": len([r for r in results if r["status"] == "success"]),
+        "accepted_count": accepted_count,
+        "sent_count": accepted_count,
         "results": results
     }
 
 @app.get("/api/marketing/whatsapp/logs")
 def get_whatsapp_logs_endpoint():
     return database.get_whatsapp_logs()
+
+def _handle_whatsapp_webhook_verify(hub_mode: Optional[str], hub_verify_token: Optional[str], hub_challenge: Optional[str]):
+    expected_token = database.get_whatsapp_verify_token()
+    if hub_mode == "subscribe" and hub_verify_token and hub_verify_token == expected_token:
+        return PlainTextResponse(content=str(hub_challenge or ""), status_code=200)
+    raise HTTPException(status_code=403, detail="Webhook verification failed")
+
+@app.get("/api/marketing/whatsapp/webhook")
+@app.get("/webhook/whatsapp")
+def verify_whatsapp_webhook(
+    hub_mode: Optional[str] = Query(None, alias="hub.mode"),
+    hub_verify_token: Optional[str] = Query(None, alias="hub.verify_token"),
+    hub_challenge: Optional[str] = Query(None, alias="hub.challenge"),
+):
+    return _handle_whatsapp_webhook_verify(hub_mode, hub_verify_token, hub_challenge)
+
+@app.post("/api/marketing/whatsapp/webhook")
+@app.post("/webhook/whatsapp")
+async def receive_whatsapp_webhook(request: Request):
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    stats = await run_in_threadpool(database.process_whatsapp_webhook, payload)
+    return {"status": "ok", **stats}
 
 class ReminderDismissRequest(BaseModel):
     deal_id: Optional[int] = None

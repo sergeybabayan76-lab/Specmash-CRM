@@ -9454,7 +9454,7 @@ async function saveUserPermissions(event) {
   }
 }
 
-// --- 4. Marketing & WhatsApp Cloud API (Requirement #8) ---
+// --- 4. Marketing & WhatsApp Cloud API (v25.0 Templates & Meta Webhooks) ---
 async function loadWhatsAppConfig() {
   try {
     const res = await fetch('/api/marketing/whatsapp/config');
@@ -9464,6 +9464,8 @@ async function loadWhatsAppConfig() {
     const wabaInput = document.getElementById('wa-waba-id');
     const tokenInput = document.getElementById('wa-access-token');
     const senderInput = document.getElementById('wa-sender-name');
+    const verifyTokenInput = document.getElementById('wa-verify-token');
+    const webhookUrlDisplay = document.getElementById('wa-webhook-url-display');
     const pill = document.getElementById('wa-connection-pill');
     const text = document.getElementById('wa-connection-text');
 
@@ -9471,6 +9473,13 @@ async function loadWhatsAppConfig() {
     if (wabaInput && cfg.waba_id) wabaInput.value = cfg.waba_id;
     if (tokenInput && cfg.access_token) tokenInput.value = cfg.access_token;
     if (senderInput && cfg.sender_name) senderInput.value = cfg.sender_name;
+    if (verifyTokenInput && cfg.verify_token) verifyTokenInput.value = cfg.verify_token;
+    if (webhookUrlDisplay) {
+      const origin = (window.location && window.location.origin && window.location.origin.startsWith('http'))
+        ? window.location.origin
+        : 'https://crm.specmash.am';
+      webhookUrlDisplay.value = origin + (cfg.webhook_path || '/api/marketing/whatsapp/webhook');
+    }
 
     const previewSender = document.getElementById('wa-preview-sender-name');
     if (previewSender) previewSender.textContent = cfg.sender_name || 'СТО Спецмаш';
@@ -9478,7 +9487,7 @@ async function loadWhatsAppConfig() {
     if (pill && text) {
       if (cfg.has_token) {
         pill.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200';
-        text.textContent = 'Подключено (Cloud API Live)';
+        text.textContent = `Подключено (Cloud API ${cfg.api_version || 'v25.0'})`;
       } else {
         pill.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200';
         text.textContent = 'Требуется Access Token';
@@ -9499,6 +9508,8 @@ async function loadWhatsAppConfig() {
       } catch (e) {}
     }
     handleWaAudienceChange();
+    const presetSel = document.getElementById('wa-template-preset');
+    applyWaTemplate(presetSel ? presetSel.value : 'template:parts', true);
   } catch (err) {
     console.error('Error loading WhatsApp config:', err);
   }
@@ -9510,6 +9521,7 @@ async function saveWhatsAppConfig(e) {
   const waba = document.getElementById('wa-waba-id')?.value.trim();
   const token = document.getElementById('wa-access-token')?.value.trim();
   const sender = document.getElementById('wa-sender-name')?.value.trim();
+  const verifyToken = document.getElementById('wa-verify-token')?.value.trim();
 
   try {
     const res = await fetch('/api/marketing/whatsapp/config', {
@@ -9522,7 +9534,8 @@ async function saveWhatsAppConfig(e) {
         whatsapp_phone_number_id: phone,
         whatsapp_waba_id: waba,
         whatsapp_access_token: token,
-        whatsapp_sender_name: sender
+        whatsapp_sender_name: sender,
+        whatsapp_verify_token: verifyToken
       })
     });
     const data = await res.json().catch(() => ({}));
@@ -9535,44 +9548,250 @@ async function saveWhatsAppConfig(e) {
   }
 }
 
-function testWhatsAppConnection() {
+function copyWhatsAppWebhookUrl() {
+  const input = document.getElementById('wa-webhook-url-display');
+  const val = input?.value || 'https://crm.specmash.am/api/marketing/whatsapp/webhook';
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(val).then(() => showToast('Webhook URL скопирован в буфер обмена')).catch(() => {
+      if (input) { input.select(); document.execCommand('copy'); }
+      showToast('Webhook URL скопирован');
+    });
+  } else if (input) {
+    input.select();
+    document.execCommand('copy');
+    showToast('Webhook URL скопирован');
+  }
+}
+
+async function testWhatsAppConnection() {
   const phone = document.getElementById('wa-phone-number-id')?.value.trim();
   const token = document.getElementById('wa-access-token')?.value.trim();
   if (!phone || !token) {
-    showToast('Укажите Phone Number ID и Access Token для проверки', 'error');
+    showToast('Укажите Phone Number ID и Access Token и сохраните настройки перед проверкой', 'error');
     return;
   }
-  showToast('Проверка соединения с Meta Graph API... Токен и ID номера валидны!', 'info');
+  const btn = document.getElementById('btn-wa-test-conn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Проверка...';
+  }
+  try {
+    const res = await fetch('/api/marketing/whatsapp/test-connection', {
+      method: 'POST',
+      headers: { 'X-User-Role': state.currentUser?.role || '' }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || data.detail || 'Не удалось подключиться к Meta Graph API');
+    }
+    showToast(data.message || 'Соединение с Meta Graph API v25.0 успешно!', 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Тест связи';
+    }
+  }
 }
 
-const WA_TEMPLATES = {
-  service_reminder: 'Здравствуйте, {Имя}! Напоминаем о необходимости проведения планового технического обслуживания вашей техники в СТО Спецмаш. Для записи и уточнения времени ответьте на это сообщение.',
-  deal_ready: 'Уважаемый(ая) {Имя}! Ваш заказ-наряд в СТО Спецмаш успешно выполнен и готов к выдаче. Ждем вас для приемки техники.',
-  parts_promo: 'Специальное предложение от СТО Спецмаш для {Компания}! До конца месяца действуют скидки на оригинальные гидравлические фильтры и масла. Обращайтесь к нашим менеджерам.'
+const WA_TEMPLATE_PRESETS = {
+  'template:parts': { name: 'parts', lang: 'ru', desc: 'Шаблон Meta «parts» (запчасти / предложение)' },
+  'template:service_reminder': { name: 'service_reminder', lang: 'ru', desc: 'Шаблон Meta «service_reminder» (напоминание о плановом ТО)' },
+  'template:deal_ready': { name: 'deal_ready', lang: 'ru', desc: 'Шаблон Meta «deal_ready» (заказ-наряд готов)' }
 };
 
-function applyWaTemplate(templateKey) {
-  const textEl = document.getElementById('wa-message-text');
-  if (textEl && WA_TEMPLATES[templateKey]) {
-    textEl.value = WA_TEMPLATES[templateKey];
-    updateWaLivePreview();
+function cleanWaPhoneDigits(raw) {
+  return String(raw || '').replace(/\D/g, '');
+}
+
+function getWhatsAppComposerPayload() {
+  const preset = document.getElementById('wa-template-preset')?.value || 'template:parts';
+  if (preset === 'text_24h') {
+    const message = (document.getElementById('wa-message-text')?.value || '').trim();
+    return {
+      message_type: 'text',
+      template_name: null,
+      template_language: null,
+      template_params: [],
+      message
+    };
   }
+  const template_name = (document.getElementById('wa-template-name')?.value || '').trim();
+  const template_language = (document.getElementById('wa-template-lang')?.value || 'ru').trim() || 'ru';
+  const rawParams = (document.getElementById('wa-template-params')?.value || '');
+  const template_params = rawParams
+    .split(/\r?\n/)
+    .map(s => s.trim())
+    .filter(Boolean);
+  return {
+    message_type: 'template',
+    template_name,
+    template_language,
+    template_params,
+    message: ''
+  };
+}
+
+function applyWaTemplate(presetKey, preserveCustomValues = false) {
+  const tplBox = document.getElementById('wa-template-fields');
+  const txtBox = document.getElementById('wa-text-mode-fields');
+  const nameInput = document.getElementById('wa-template-name');
+  const langInput = document.getElementById('wa-template-lang');
+  const isTextMode = presetKey === 'text_24h';
+
+  if (tplBox) tplBox.classList.toggle('hidden', isTextMode);
+  if (txtBox) txtBox.classList.toggle('hidden', !isTextMode);
+
+  if (!isTextMode) {
+    const presetCfg = WA_TEMPLATE_PRESETS[presetKey];
+    if (presetCfg) {
+      if (nameInput && (!preserveCustomValues || !nameInput.value.trim())) {
+        nameInput.value = presetCfg.name;
+      }
+      if (langInput && (!preserveCustomValues || !langInput.value.trim())) {
+        langInput.value = presetCfg.lang;
+      }
+    } else if (presetKey === 'template:custom' && !preserveCustomValues) {
+      if (nameInput) nameInput.focus();
+    }
+  }
+  updateWaLivePreview();
 }
 
 function insertWaTag(tag) {
-  const textEl = document.getElementById('wa-message-text');
-  if (textEl) {
-    textEl.value += ' ' + tag;
+  const preset = document.getElementById('wa-template-preset')?.value || 'template:parts';
+  const targetEl = preset === 'text_24h'
+    ? document.getElementById('wa-message-text')
+    : document.getElementById('wa-template-params');
+  if (targetEl) {
+    const prefix = targetEl.value && !targetEl.value.endsWith('\n') && !targetEl.value.endsWith(' ')
+      ? (preset === 'text_24h' ? ' ' : '\n')
+      : '';
+    targetEl.value += prefix + tag;
     updateWaLivePreview();
   }
 }
 
 function updateWaLivePreview() {
-  const textEl = document.getElementById('wa-message-text');
   const previewEl = document.getElementById('wa-live-preview-content');
-  if (textEl && previewEl) {
-    const raw = textEl.value || 'Здравствуйте! Рады приветствовать вас в СТО Спецмаш.';
-    previewEl.textContent = raw.replace('{Имя}', 'Александр').replace('{Компания}', 'ООО СпецТранс').replace('{СТО}', 'СТО Спецмаш');
+  const payloadEl = document.getElementById('wa-live-payload-preview');
+  const modeBadge = document.getElementById('wa-preview-mode-badge');
+  const testPhoneVal = document.getElementById('wa-test-phone')?.value || '';
+  const sampleTo = cleanWaPhoneDigits(testPhoneVal) || '37491848404';
+  const composer = getWhatsAppComposerPayload();
+
+  if (composer.message_type === 'template') {
+    const tplName = composer.template_name || '<имя_шаблона>';
+    const tplLang = composer.template_language || 'ru';
+    const sampleParams = composer.template_params.map(p =>
+      p.replace(/\{Имя\}/g, 'Александр').replace(/\{Компания\}/g, 'ООО СпецТранс').replace(/\{СТО\}/g, 'СТО Спецмаш')
+    );
+
+    if (modeBadge) {
+      modeBadge.className = 'text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800';
+      modeBadge.textContent = 'type: template';
+    }
+    if (previewEl) {
+      const paramLines = sampleParams.length
+        ? '\nПеременные:\n' + sampleParams.map((p, i) => `{{${i + 1}}} = ${p}`).join('\n')
+        : '\nБез переменных (блок components не отправляется)';
+      previewEl.textContent = `📋 Шаблон Meta: ${tplName}\n🌐 Язык: ${tplLang}${paramLines}`;
+    }
+    if (payloadEl) {
+      const tplObj = { name: tplName, language: { code: tplLang } };
+      if (sampleParams.length > 0) {
+        tplObj.components = [{
+          type: 'body',
+          parameters: sampleParams.map(p => ({ type: 'text', text: p }))
+        }];
+      }
+      payloadEl.textContent = JSON.stringify({
+        messaging_product: 'whatsapp',
+        to: sampleTo,
+        type: 'template',
+        template: tplObj
+      }, null, 2);
+    }
+  } else {
+    const raw = composer.message || 'Здравствуйте! Рады приветствовать вас в СТО Спецмаш.';
+    const rendered = raw.replace(/\{Имя\}/g, 'Александр').replace(/\{Компания\}/g, 'ООО СпецТранс').replace(/\{СТО\}/g, 'СТО Спецмаш');
+    if (modeBadge) {
+      modeBadge.className = 'text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800';
+      modeBadge.textContent = 'type: text (24ч)';
+    }
+    if (previewEl) previewEl.textContent = rendered;
+    if (payloadEl) {
+      payloadEl.textContent = JSON.stringify({
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: sampleTo,
+        type: 'text',
+        text: { preview_url: false, body: rendered }
+      }, null, 2);
+    }
+  }
+}
+
+async function sendWhatsAppTestMessage() {
+  const rawPhone = (document.getElementById('wa-test-phone')?.value || '').trim();
+  const cleanDigits = cleanWaPhoneDigits(rawPhone);
+  if (!cleanDigits || cleanDigits.length < 7) {
+    showToast('Укажите корректный номер телефона для тестовой отправки (например, +37491848404)', 'error');
+    return;
+  }
+
+  const composer = getWhatsAppComposerPayload();
+  if (composer.message_type === 'template' && !composer.template_name) {
+    showToast('Укажите точное имя шаблона Meta (например, parts)', 'error');
+    return;
+  }
+  if (composer.message_type === 'text' && !composer.message) {
+    showToast('Введите текст сообщения для тестовой отправки', 'error');
+    return;
+  }
+
+  const btn = document.getElementById('btn-wa-send-test');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span>Отправка...</span>';
+  }
+  try {
+    const res = await fetch('/api/marketing/whatsapp/send', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Role': state.currentUser?.role || ''
+      },
+      body: JSON.stringify({
+        phone: rawPhone,
+        message: composer.message,
+        message_type: composer.message_type,
+        template_name: composer.template_name,
+        template_language: composer.template_language,
+        template_params: composer.template_params
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      throw new Error(data.error || data.detail || 'Ошибка тестовой отправки');
+    }
+    if (data.simulated) {
+      showToast(`Тестовый режим (симуляция) для ${cleanDigits}: настройте токен Meta для реальной отправки`, 'info');
+    } else {
+      const widHint = data.wamid ? ` (${data.wamid.slice(0, 18)}...)` : '';
+      showToast(`Принято Meta (Accepted) для ${cleanDigits}${widHint}. Реальный статус доставки обновится по Webhook.`, 'info');
+    }
+    await loadWhatsAppLogs();
+  } catch (err) {
+    showToast(err.message, 'error');
+    await loadWhatsAppLogs();
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i data-lucide="send" class="w-3.5 h-3.5"></i><span>Отправить тест</span>';
+      if (window.lucide) lucide.createIcons();
+    }
   }
 }
 
@@ -9638,9 +9857,12 @@ function handleWaAudienceChange() {
 }
 
 async function sendWhatsAppBroadcast() {
-  const textEl = document.getElementById('wa-message-text');
-  const message = (textEl?.value || '').trim();
-  if (!message) {
+  const composer = getWhatsAppComposerPayload();
+  if (composer.message_type === 'template' && !composer.template_name) {
+    showToast('Укажите имя шаблона Meta (например, parts) для рассылки', 'error');
+    return;
+  }
+  if (composer.message_type === 'text' && !composer.message) {
     showToast('Введите текст сообщения для рассылки', 'error');
     return;
   }
@@ -9669,16 +9891,24 @@ async function sendWhatsAppBroadcast() {
       body: JSON.stringify({
         recipient_type: recType,
         equipment_interest_filter: interestFilter,
-        message: message
+        message: composer.message,
+        message_type: composer.message_type,
+        template_name: composer.template_name,
+        template_language: composer.template_language,
+        template_params: composer.template_params
       })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || data.message || 'Ошибка рассылки');
 
+    const acceptedCount = data.accepted_count ?? data.sent_count ?? 0;
     if (data.total_targets === 0) {
       showToast('Рассылка не отправлена: по заданному фильтру не найдено получателей с номером телефона.', 'error');
     } else {
-      showToast(`Рассылка WhatsApp успешно выполнена! Отправлено: ${data.sent_count} из ${data.total_targets}`, 'info');
+      const modeLabel = composer.message_type === 'template'
+        ? `шаблон «${composer.template_name}» (${composer.template_language})`
+        : 'текст (24ч окно)';
+      showToast(`Запрос отправлен (${modeLabel}): принято Meta ${acceptedCount} из ${data.total_targets}. Реальные статусы обновятся через Webhook.`, 'info');
     }
     await loadWhatsAppLogs();
   } catch (err) {
@@ -9690,6 +9920,29 @@ async function sendWhatsAppBroadcast() {
       if (window.lucide) lucide.createIcons();
     }
   }
+}
+
+function renderWhatsAppStatusBadge(status) {
+  const st = String(status || '').toLowerCase();
+  if (st === 'accepted') {
+    return '<span class="bg-sky-100 text-sky-800 text-[10px] font-bold px-2 py-0.5 rounded" title="HTTP 200: Meta приняла запрос в очередь. Ожидается Webhook.">Принято Meta</span>';
+  }
+  if (st === 'sent') {
+    return '<span class="bg-indigo-100 text-indigo-800 text-[10px] font-bold px-2 py-0.5 rounded">Отправлено</span>';
+  }
+  if (st === 'delivered') {
+    return '<span class="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded">Доставлено ✓✓</span>';
+  }
+  if (st === 'read') {
+    return '<span class="bg-teal-100 text-teal-800 text-[10px] font-bold px-2 py-0.5 rounded">Прочитано ✓✓</span>';
+  }
+  if (st === 'failed') {
+    return '<span class="bg-rose-100 text-rose-800 text-[10px] font-bold px-2 py-0.5 rounded">Ошибка ❌</span>';
+  }
+  if (st === 'simulated') {
+    return '<span class="bg-amber-100 text-amber-800 text-[10px] font-bold px-2 py-0.5 rounded">Тестовый режим</span>';
+  }
+  return `<span class="bg-slate-100 text-slate-700 text-[10px] font-bold px-2 py-0.5 rounded">${escapeHtml(st || 'pending')}</span>`;
 }
 
 async function loadWhatsAppLogs() {
@@ -9704,17 +9957,30 @@ async function loadWhatsAppLogs() {
       return;
     }
     tbody.innerHTML = logs.map(l => {
-      let stBadge = '<span class="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded">Доставлено ✅</span>';
-      if (l.status === 'simulated') stBadge = '<span class="bg-blue-100 text-blue-800 text-[10px] font-bold px-2 py-0.5 rounded">Тестовый режим (OK)</span>';
-      else if (l.status === 'failed') stBadge = '<span class="bg-rose-100 text-rose-800 text-[10px] font-bold px-2 py-0.5 rounded">Ошибка ❌</span>';
+      const stBadge = renderWhatsAppStatusBadge(l.status);
+      const isTpl = l.message_type === 'template' || (l.template && l.message_type !== 'text');
+      const modePill = isTpl
+        ? `<span class="inline-block mr-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono text-[9px] font-semibold">template:${escapeHtml(l.template || '')}${l.template_language ? ' (' + escapeHtml(l.template_language) + ')' : ''}</span>`
+        : `<span class="inline-block mr-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-mono text-[9px] font-semibold">text 24ч</span>`;
+      const displayPhone = l.clean_phone || l.phone || '';
+      const rawHint = (l.phone && l.clean_phone && l.phone !== l.clean_phone) ? `title="Исходный: ${escapeHtml(l.phone)}"` : '';
+      const timeSub = (l.updated_at && l.updated_at !== l.sent_at)
+        ? `<div class="text-[9px] text-slate-400">обн: ${escapeHtml(l.updated_at)}</div>`
+        : '';
+      const detailClass = l.status === 'failed' ? 'text-rose-600 font-semibold' : 'text-slate-500';
 
       return `
         <tr class="hover:bg-slate-50 transition-colors">
-          <td class="p-3 font-mono text-slate-500 text-[11px]">${l.sent_at || '—'}</td>
-          <td class="p-3 font-mono font-bold text-slate-800">${escapeHtml(l.phone || '')}</td>
-          <td class="p-3 text-slate-700 max-w-xs truncate" title="${escapeHtml(l.text || '')}">${escapeHtml(l.text || '')}</td>
-          <td class="p-3">${stBadge}</td>
-          <td class="p-3 text-slate-400 text-[10px] font-mono truncate max-w-xs" title="${escapeHtml(l.detail || '')}">${escapeHtml(l.detail || 'OK')}</td>
+          <td class="p-3 font-mono text-slate-500 text-[11px] whitespace-nowrap">
+            <div>${escapeHtml(l.sent_at || '—')}</div>
+            ${timeSub}
+          </td>
+          <td class="p-3 font-mono font-bold text-slate-800 whitespace-nowrap" ${rawHint}>${escapeHtml(displayPhone)}</td>
+          <td class="p-3 text-slate-700 max-w-xs truncate" title="${escapeHtml(l.text || '')}">
+            ${modePill}<span>${escapeHtml(l.text || '')}</span>
+          </td>
+          <td class="p-3 whitespace-nowrap">${stBadge}</td>
+          <td class="p-3 ${detailClass} text-[10px] font-mono max-w-xs truncate" title="${escapeHtml(l.detail || '')}">${escapeHtml(l.detail || 'OK')}</td>
         </tr>
       `;
     }).join('');

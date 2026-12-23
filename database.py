@@ -4523,75 +4523,403 @@ def save_user_permissions(user_id: int, permissions: Dict[str, Any]) -> Dict[str
     save_setting(f"user_perms_{user_id}", json.dumps(permissions, ensure_ascii=False))
     return {"user_id": user_id, "permissions": permissions, "message": "Права доступа сотрудника сохранены"}
 
-def send_whatsapp_message(to_phone: str, message_text: str, template_name: Optional[str] = None) -> Dict[str, Any]:
+DEFAULT_WHATSAPP_VERIFY_TOKEN = "specmash_wa_webhook_verify"
+WHATSAPP_GRAPH_API_VERSION = "v25.0"
+
+def normalize_whatsapp_phone(phone: Any) -> str:
+    """Strip spaces, brackets, dashes, plus signs and any non-digit symbols (e.g. '+374 (91) 84-84-04' -> '37491848404')."""
+    return re.sub(r'\D', '', str(phone or ''))
+
+def get_whatsapp_verify_token() -> str:
+    settings = get_settings()
+    token = (settings.get("whatsapp_verify_token") or "").strip()
+    return token or DEFAULT_WHATSAPP_VERIFY_TOKEN
+
+def test_whatsapp_connection() -> Dict[str, Any]:
     settings = get_settings()
     phone_id = (settings.get("whatsapp_phone_number_id") or "").strip()
     token = (settings.get("whatsapp_access_token") or "").strip()
-    clean_phone = re.sub(r'[^0-9+]', '', to_phone)
-    if clean_phone.startswith('+'):
-        clean_phone = clean_phone[1:]
+    if not phone_id or not token or token == "EAAGdummyTokenTest" or phone_id == "1234567890":
+        return {
+            "success": False,
+            "error": "Укажите реальные Phone Number ID и Permanent Access Token и сохраните настройки."
+        }
+    url = f"https://graph.facebook.com/{WHATSAPP_GRAPH_API_VERSION}/{phone_id}"
+    headers = {"Authorization": "Bearer " + token}
+    try:
+        with httpx.Client(timeout=15.0) as http_client:
+            resp = http_client.get(url, headers=headers, params={"fields": "display_phone_number,verified_name,quality_rating"})
+            if resp.status_code == 200:
+                data = resp.json() if resp.text else {}
+                return {
+                    "success": True,
+                    "api_version": WHATSAPP_GRAPH_API_VERSION,
+                    "phone_number_id": phone_id,
+                    "display_phone_number": data.get("display_phone_number") or "",
+                    "verified_name": data.get("verified_name") or "",
+                    "quality_rating": data.get("quality_rating") or "",
+                    "message": f"Соединение с Meta Graph API {WHATSAPP_GRAPH_API_VERSION} успешно ({data.get('verified_name') or data.get('display_phone_number') or phone_id})"
+                }
+            return {
+                "success": False,
+                "error": f"HTTP {resp.status_code}: {resp.text}"
+            }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def send_whatsapp_message(
+    to_phone: str,
+    message_text: str = "",
+    template_name: Optional[str] = None,
+    template_language: str = "ru",
+    template_params: Optional[List[str]] = None,
+    message_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    settings = get_settings()
+    phone_id = (settings.get("whatsapp_phone_number_id") or "").strip()
+    token = (settings.get("whatsapp_access_token") or "").strip()
+    clean_phone = normalize_whatsapp_phone(to_phone)
+
+    tpl_name = str(template_name or "").strip()
+    tpl_lang = str(template_language or "ru").strip() or "ru"
+    eff_type = str(message_type or "").strip().lower()
+    if eff_type not in ("template", "text"):
+        eff_type = "template" if tpl_name else "text"
+
+    clean_params: List[str] = []
+    if isinstance(template_params, list):
+        for p in template_params:
+            s_val = str(p if p is not None else "").strip()
+            if s_val:
+                clean_params.append(s_val)
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    log_entry = {
-        "phone": to_phone,
+    display_text = (
+        f"[Шаблон: {tpl_name} ({tpl_lang})]" + (f" Параметры: {', '.join(clean_params)}" if clean_params else "")
+        if eff_type == "template"
+        else str(message_text or "")
+    )
+    log_entry: Dict[str, Any] = {
+        "phone": str(to_phone or ""),
         "clean_phone": clean_phone,
-        "text": message_text,
-        "template": template_name,
+        "text": display_text,
+        "message_type": eff_type,
+        "template": tpl_name or None,
+        "template_language": tpl_lang if eff_type == "template" else None,
+        "template_params": clean_params if (eff_type == "template" and clean_params) else [],
+        "wamid": "",
+        "wa_id": "",
         "sent_at": now_str,
+        "updated_at": now_str,
         "status": "pending",
+        "error_code": None,
         "detail": ""
     }
 
+    if not clean_phone or len(clean_phone) < 7:
+        log_entry["status"] = "failed"
+        log_entry["detail"] = f"Некорректный номер телефона: '{to_phone}' (после очистки: '{clean_phone}')"
+        save_whatsapp_log(log_entry)
+        return {"success": False, "simulated": False, "status": "failed", "error": log_entry["detail"], "log": log_entry}
+
+    if eff_type == "template":
+        if not tpl_name:
+            log_entry["status"] = "failed"
+            log_entry["detail"] = "Не указано имя шаблона Meta (template.name)"
+            save_whatsapp_log(log_entry)
+            return {"success": False, "simulated": False, "status": "failed", "error": log_entry["detail"], "log": log_entry}
+
+        template_obj: Dict[str, Any] = {
+            "name": tpl_name,
+            "language": {"code": tpl_lang},
+        }
+        # Only include components when template variables ({{1}}, {{2}}, ...) are actually provided
+        if clean_params:
+            template_obj["components"] = [
+                {
+                    "type": "body",
+                    "parameters": [{"type": "text", "text": p} for p in clean_params],
+                }
+            ]
+
+        payload: Dict[str, Any] = {
+            "messaging_product": "whatsapp",
+            "to": clean_phone,
+            "type": "template",
+            "template": template_obj,
+        }
+    else:
+        body_text = str(message_text or "").strip()
+        if not body_text:
+            log_entry["status"] = "failed"
+            log_entry["detail"] = "Пустой текст сообщения (type: text)"
+            save_whatsapp_log(log_entry)
+            return {"success": False, "simulated": False, "status": "failed", "error": log_entry["detail"], "log": log_entry}
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": clean_phone,
+            "type": "text",
+            "text": {"preview_url": False, "body": body_text},
+        }
+
     if not phone_id or not token or token == "EAAGdummyTokenTest" or phone_id == "1234567890":
         log_entry["status"] = "simulated"
-        log_entry["detail"] = "Режим симуляции: настройте WhatsApp Cloud API в разделе 'Маркетинг'"
+        log_entry["detail"] = f"Режим симуляции ({eff_type}): настройте WhatsApp Cloud API в разделе 'Маркетинг'"
         save_whatsapp_log(log_entry)
-        return {"success": True, "simulated": True, "log": log_entry}
+        return {"success": True, "simulated": True, "status": "simulated", "payload": payload, "log": log_entry}
 
-    url = f"https://graph.facebook.com/v19.0/{phone_id}/messages"
+    url = f"https://graph.facebook.com/{WHATSAPP_GRAPH_API_VERSION}/{phone_id}/messages"
     headers = {
         "Authorization": "Bearer " + token,
-        "Content-Type": "application/json"
-    }
-    payload = {
-        "messaging_product": "whatsapp",
-        "recipient_type": "individual",
-        "to": clean_phone,
-        "type": "text",
-        "text": {"preview_url": False, "body": message_text}
+        "Content-Type": "application/json",
     }
     try:
         with httpx.Client(timeout=15.0) as http_client:
             resp = http_client.post(url, headers=headers, json=payload)
             if resp.status_code in (200, 201):
-                log_entry["status"] = "sent"
-                log_entry["detail"] = resp.text
+                resp_data = {}
+                try:
+                    resp_data = resp.json() if resp.text else {}
+                except Exception:
+                    resp_data = {}
+                wamid = ""
+                wa_id = ""
+                msgs = resp_data.get("messages")
+                if isinstance(msgs, list) and msgs and isinstance(msgs[0], dict):
+                    wamid = str(msgs[0].get("id") or "")
+                contacts = resp_data.get("contacts")
+                if isinstance(contacts, list) and contacts and isinstance(contacts[0], dict):
+                    wa_id = str(contacts[0].get("wa_id") or "")
+
+                # HTTP 200 means Meta accepted the request into queue (real delivery comes via Webhook)
+                log_entry["status"] = "accepted"
+                log_entry["wamid"] = wamid
+                log_entry["wa_id"] = wa_id
+                summary_parts = ["HTTP 200 Accepted"]
+                if wa_id:
+                    summary_parts.append(f"wa_id={wa_id}")
+                if wamid:
+                    summary_parts.append(f"id={wamid}")
+                log_entry["detail"] = " | ".join(summary_parts)
                 save_whatsapp_log(log_entry)
-                return {"success": True, "simulated": False, "log": log_entry}
+                return {
+                    "success": True,
+                    "simulated": False,
+                    "status": "accepted",
+                    "wamid": wamid,
+                    "wa_id": wa_id,
+                    "log": log_entry,
+                }
             else:
+                err_code = None
+                err_detail = f"HTTP {resp.status_code}: {resp.text}"
+                try:
+                    err_json = resp.json()
+                    if isinstance(err_json, dict) and isinstance(err_json.get("error"), dict):
+                        eo = err_json["error"]
+                        err_code = eo.get("code")
+                        msg_parts = [p for p in [eo.get("message"), (eo.get("error_data") or {}).get("details") if isinstance(eo.get("error_data"), dict) else None] if p]
+                        if msg_parts:
+                            err_detail = f"HTTP {resp.status_code} (code {err_code}): " + " — ".join(str(x) for x in msg_parts)
+                except Exception:
+                    pass
                 log_entry["status"] = "failed"
-                log_entry["detail"] = f"HTTP {resp.status_code}: {resp.text}"
+                log_entry["error_code"] = err_code
+                log_entry["detail"] = err_detail
                 save_whatsapp_log(log_entry)
-                return {"success": False, "simulated": False, "error": log_entry["detail"]}
+                return {"success": False, "simulated": False, "status": "failed", "error": err_detail, "log": log_entry}
     except Exception as e:
         log_entry["status"] = "failed"
         log_entry["detail"] = str(e)
         save_whatsapp_log(log_entry)
-        return {"success": False, "simulated": False, "error": str(e)}
+        return {"success": False, "simulated": False, "status": "failed", "error": str(e), "log": log_entry}
 
 def get_whatsapp_logs() -> List[Dict[str, Any]]:
     settings = get_settings()
     raw = settings.get("whatsapp_logs_json") or "[]"
     try:
-        return json.loads(raw) if isinstance(raw, str) else raw
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+        return parsed if isinstance(parsed, list) else []
     except Exception:
         return []
 
 def save_whatsapp_log(entry: Dict[str, Any]) -> None:
     logs = get_whatsapp_logs()
     logs.insert(0, entry)
-    logs = logs[:100]
+    logs = logs[:250]
     save_setting("whatsapp_logs_json", json.dumps(logs, ensure_ascii=False))
+
+def _format_meta_webhook_errors(errors: Any) -> tuple:
+    if not isinstance(errors, list) or not errors:
+        return None, ""
+    first = errors[0] if isinstance(errors[0], dict) else {}
+    code = first.get("code")
+    parts = []
+    for err in errors:
+        if not isinstance(err, dict):
+            continue
+        c = err.get("code")
+        title = err.get("title") or err.get("message") or ""
+        ed = err.get("error_data") if isinstance(err.get("error_data"), dict) else {}
+        details = ed.get("details") or ""
+        chunk = f"[{c}] " if c is not None else ""
+        if title and details and details not in title:
+            chunk += f"{title}: {details}"
+        else:
+            chunk += str(title or details or json.dumps(err, ensure_ascii=False))
+        if chunk.strip():
+            parts.append(chunk.strip())
+    return code, "; ".join(parts)
+
+def process_whatsapp_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Process Meta WhatsApp Cloud API webhook events (statuses and incoming messages)."""
+    if not isinstance(payload, dict):
+        return {"updated_statuses": 0, "received_messages": 0}
+
+    logs = get_whatsapp_logs()
+    logs_modified = False
+    updated_statuses = 0
+    received_messages = 0
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # Map wamid -> index in logs for fast lookup
+    wamid_index: Dict[str, int] = {}
+    for idx, item in enumerate(logs):
+        if isinstance(item, dict):
+            wid = str(item.get("wamid") or "").strip()
+            if wid and wid not in wamid_index:
+                wamid_index[wid] = idx
+
+    status_rank = {"pending": 0, "accepted": 1, "sent": 2, "delivered": 3, "read": 4, "failed": 5}
+
+    entries = payload.get("entry") or []
+    if not isinstance(entries, list):
+        entries = []
+
+    incoming_records: List[Dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        changes = entry.get("changes") or []
+        if not isinstance(changes, list):
+            continue
+        for change in changes:
+            if not isinstance(change, dict):
+                continue
+            value = change.get("value") or {}
+            if not isinstance(value, dict):
+                continue
+
+            # 1. Delivery status updates: sent, delivered, read, failed
+            statuses = value.get("statuses") or []
+            if isinstance(statuses, list):
+                for st in statuses:
+                    if not isinstance(st, dict):
+                        continue
+                    wamid = str(st.get("id") or "").strip()
+                    new_status = str(st.get("status") or "").strip().lower()
+                    recipient_id = normalize_whatsapp_phone(st.get("recipient_id") or "")
+                    if not new_status:
+                        continue
+
+                    err_code, err_text = _format_meta_webhook_errors(st.get("errors"))
+                    status_ts = st.get("timestamp")
+                    ts_str = now_str
+                    if status_ts:
+                        try:
+                            ts_str = datetime.fromtimestamp(int(status_ts)).strftime("%Y-%m-%d %H:%M:%S")
+                        except Exception:
+                            ts_str = now_str
+
+                    detail_text = f"Webhook ({ts_str}): {new_status}"
+                    if err_text:
+                        detail_text = f"Meta Error {err_text}"
+
+                    idx = wamid_index.get(wamid) if wamid else None
+                    if idx is not None:
+                        existing = logs[idx]
+                        cur_status = str(existing.get("status") or "").lower()
+                        # Always allow failed or forward progression (accepted -> sent -> delivered -> read)
+                        if new_status == "failed" or status_rank.get(new_status, 0) >= status_rank.get(cur_status, 0):
+                            existing["status"] = new_status
+                        existing["updated_at"] = ts_str
+                        if recipient_id and not existing.get("wa_id"):
+                            existing["wa_id"] = recipient_id
+                        if err_code is not None:
+                            existing["error_code"] = err_code
+                        existing["detail"] = detail_text
+                        logs_modified = True
+                        updated_statuses += 1
+                    elif wamid:
+                        # Record status webhook even if message wasn't in local log (e.g., sent externally or older than 250 entries)
+                        new_entry = {
+                            "phone": recipient_id,
+                            "clean_phone": recipient_id,
+                            "text": "[Webhook статус Meta]",
+                            "message_type": "webhook",
+                            "template": None,
+                            "template_language": None,
+                            "template_params": [],
+                            "wamid": wamid,
+                            "wa_id": recipient_id,
+                            "sent_at": ts_str,
+                            "updated_at": ts_str,
+                            "status": new_status,
+                            "error_code": err_code,
+                            "detail": detail_text,
+                        }
+                        logs.insert(0, new_entry)
+                        logs = logs[:250]
+                        # Rebuild index map after insert
+                        wamid_index = {
+                            str(item.get("wamid") or "").strip(): i
+                            for i, item in enumerate(logs)
+                            if isinstance(item, dict) and str(item.get("wamid") or "").strip()
+                        }
+                        logs_modified = True
+                        updated_statuses += 1
+
+            # 2. Incoming client messages (opens 24-hour conversation window)
+            messages = value.get("messages") or []
+            if isinstance(messages, list):
+                for msg in messages:
+                    if not isinstance(msg, dict):
+                        continue
+                    from_phone = normalize_whatsapp_phone(msg.get("from") or "")
+                    msg_id = str(msg.get("id") or "")
+                    msg_type = str(msg.get("type") or "unknown")
+                    msg_body = ""
+                    if msg_type == "text" and isinstance(msg.get("text"), dict):
+                        msg_body = str(msg["text"].get("body") or "")
+                    elif msg_type == "button" and isinstance(msg.get("button"), dict):
+                        msg_body = str(msg["button"].get("text") or "")
+                    incoming_records.append({
+                        "wamid": msg_id,
+                        "from": from_phone,
+                        "type": msg_type,
+                        "body": msg_body,
+                        "received_at": now_str,
+                    })
+                    received_messages += 1
+
+    if logs_modified:
+        save_setting("whatsapp_logs_json", json.dumps(logs[:250], ensure_ascii=False))
+
+    if incoming_records:
+        try:
+            settings = get_settings()
+            raw_in = settings.get("whatsapp_incoming_json") or "[]"
+            existing_in = json.loads(raw_in) if isinstance(raw_in, str) else raw_in
+            if not isinstance(existing_in, list):
+                existing_in = []
+            for rec in incoming_records:
+                existing_in.insert(0, rec)
+            save_setting("whatsapp_incoming_json", json.dumps(existing_in[:100], ensure_ascii=False))
+        except Exception:
+            pass
+
+    return {"updated_statuses": updated_statuses, "received_messages": received_messages}
 
 # ==================== SALES OVERDUE REMINDERS (>90 DAYS BEFORE "В банке") ====================
 
