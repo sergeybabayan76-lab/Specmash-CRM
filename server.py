@@ -1488,6 +1488,14 @@ def serve_index():
         return FileResponse(index_file)
     return {"status": "СТО Спецмаш CRM Server running."}
 
+@app.get("/privacy")
+@app.get("/privacy/")
+def serve_privacy():
+    privacy_file = os.path.join(STATIC_DIR, "privacy.html")
+    if os.path.exists(privacy_file):
+        return FileResponse(privacy_file, media_type="text/html; charset=utf-8")
+    raise HTTPException(status_code=404, detail="Privacy policy page not found")
+
 if __name__ == "__main__":
     import uvicorn
     host = os.getenv("HOST", "127.0.0.1")
