@@ -361,6 +361,7 @@ function handleIncomingRealtimeMessage(msg) {
     if (state.currentTab === 'marketing') {
       if (typeof loadWhatsAppChats === 'function') loadWhatsAppChats(true);
       if (typeof loadWhatsAppLogs === 'function') loadWhatsAppLogs();
+      if (typeof loadWhatsAppWebhookLogs === 'function') loadWhatsAppWebhookLogs();
     }
   } else if (msg.type === 'user_unblocked') {
     if (state.currentTab === 'users') {
@@ -9657,6 +9658,114 @@ async function testWhatsAppConnection() {
       btn.disabled = false;
       btn.textContent = 'Тест связи';
     }
+  }
+}
+
+async function subscribeWhatsAppWabaApp() {
+  const wabaId = (document.getElementById('wa-waba-id')?.value || '').trim();
+  const outEl = document.getElementById('wa-subscribe-result');
+  const btn = document.getElementById('btn-wa-subscribe-app');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Подписка...';
+  }
+  try {
+    const res = await fetch('/api/marketing/whatsapp/subscribe-app', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Role': state.currentUser?.role || ''
+      },
+      body: JSON.stringify({ waba_id: wabaId || null })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (outEl) {
+      outEl.classList.remove('hidden');
+      outEl.textContent = JSON.stringify(data, null, 2);
+    }
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || data.detail || 'Ошибка подписки WABA на приложение');
+    }
+    showToast(`WABA ${data.waba_id} успешно подписан на Webhook (subscribed_apps: success=true)`, 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Подписать WABA на Webhook';
+    }
+  }
+}
+
+async function checkWhatsAppSubscribedApps() {
+  const wabaId = (document.getElementById('wa-waba-id')?.value || '').trim();
+  const outEl = document.getElementById('wa-subscribe-result');
+  const btn = document.getElementById('btn-wa-check-subscribed');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Проверка...';
+  }
+  try {
+    const qs = wabaId ? `?waba_id=${encodeURIComponent(wabaId)}` : '';
+    const res = await fetch(`/api/marketing/whatsapp/subscribed-apps${qs}`, {
+      headers: { 'X-User-Role': state.currentUser?.role || '' }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (outEl) {
+      outEl.classList.remove('hidden');
+      outEl.textContent = JSON.stringify(data, null, 2);
+    }
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || data.detail || 'Не удалось получить список подписанных приложений');
+    }
+    const appsCount = Array.isArray(data.response?.data) ? data.response.data.length : 0;
+    showToast(`Подписано приложений на WABA ${data.waba_id}: ${appsCount}`, 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Проверить подписку';
+    }
+  }
+}
+
+async function loadWhatsAppWebhookLogs() {
+  const box = document.getElementById('wa-webhook-logs-list');
+  if (!box) return;
+  try {
+    const res = await fetch('/api/marketing/whatsapp/webhook-logs');
+    if (!res.ok) return;
+    const items = await res.json();
+    if (!Array.isArray(items) || items.length === 0) {
+      box.innerHTML = '<div class="p-5 text-center text-slate-400 text-xs border border-slate-100 rounded-xl">Входящих Webhook-запросов пока не зафиксировано</div>';
+      return;
+    }
+    box.innerHTML = items.map(it => {
+      const methodBadge = it.method === 'GET'
+        ? '<span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 font-mono text-[10px] font-bold">GET</span>'
+        : '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px] font-bold">POST</span>';
+      const statusBadge = Number(it.status_code) === 200
+        ? '<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-mono text-[10px] font-semibold">200</span>'
+        : `<span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-mono text-[10px] font-semibold">${escapeHtml(String(it.status_code || ''))}</span>`;
+      const payloadStr = typeof it.payload === 'string' ? it.payload : JSON.stringify(it.payload || {}, null, 2);
+      return `
+        <details class="border border-slate-200 rounded-xl bg-slate-50/70 p-2.5 text-xs">
+          <summary class="cursor-pointer flex flex-wrap items-center justify-between gap-2 select-none">
+            <div class="flex items-center gap-2 min-w-0">
+              ${methodBadge}
+              ${statusBadge}
+              <span class="font-mono text-[11px] text-slate-600">${escapeHtml(it.received_at || '')}</span>
+              <span class="font-semibold text-slate-800 truncate">${escapeHtml(it.summary || it.path || '')}</span>
+            </div>
+            <span class="text-[10px] text-indigo-600 font-medium">Показать JSON</span>
+          </summary>
+          <pre class="mt-2 bg-slate-900 text-emerald-300 rounded-lg p-2.5 text-[10px] font-mono overflow-x-auto max-h-56 leading-relaxed">${escapeHtml(payloadStr)}</pre>
+        </details>
+      `;
+    }).join('');
+  } catch (err) {
+    console.error('Error loading WhatsApp webhook logs:', err);
   }
 }
 

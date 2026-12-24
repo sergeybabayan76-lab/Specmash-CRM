@@ -4567,6 +4567,101 @@ def test_whatsapp_connection() -> Dict[str, Any]:
     except Exception as e:
         return {"success": False, "error": str(e)}
 
+def _parse_json_safe(resp) -> Any:
+    try:
+        return resp.json() if resp.text else {}
+    except Exception:
+        return {"raw_text": resp.text}
+
+def get_whatsapp_subscribed_apps(waba_id: Optional[str] = None) -> Dict[str, Any]:
+    settings = get_settings()
+    eff_waba = str(waba_id or settings.get("whatsapp_waba_id") or "").strip()
+    token = (settings.get("whatsapp_access_token") or "").strip()
+    if not eff_waba:
+        return {"success": False, "error": "Укажите WhatsApp Business Account ID (WABA ID) в настройках."}
+    if not token or token == "EAAGdummyTokenTest":
+        return {"success": False, "error": "Сохраните реальный Permanent Access Token в настройках WhatsApp."}
+
+    url = f"https://graph.facebook.com/{WHATSAPP_GRAPH_API_VERSION}/{eff_waba}/subscribed_apps"
+    headers = {"Authorization": "Bearer " + token}
+    try:
+        with httpx.Client(timeout=15.0) as http_client:
+            resp = http_client.get(url, headers=headers)
+            body = _parse_json_safe(resp)
+            return {
+                "success": resp.status_code == 200,
+                "http_status": resp.status_code,
+                "waba_id": eff_waba,
+                "url": url,
+                "response": body,
+                "error": None if resp.status_code == 200 else f"HTTP {resp.status_code}: {resp.text}",
+            }
+    except Exception as e:
+        return {"success": False, "waba_id": eff_waba, "url": url, "error": str(e)}
+
+def subscribe_whatsapp_waba_app(waba_id: Optional[str] = None) -> Dict[str, Any]:
+    """Force-subscribe the Meta App to the WABA via POST /{waba_id}/subscribed_apps, then verify with GET."""
+    settings = get_settings()
+    eff_waba = str(waba_id or settings.get("whatsapp_waba_id") or "").strip()
+    token = (settings.get("whatsapp_access_token") or "").strip()
+    if not eff_waba:
+        return {"success": False, "error": "Укажите WhatsApp Business Account ID (WABA ID) в настройках."}
+    if not token or token == "EAAGdummyTokenTest":
+        return {"success": False, "error": "Сохраните реальный Permanent Access Token в настройках WhatsApp."}
+
+    url = f"https://graph.facebook.com/{WHATSAPP_GRAPH_API_VERSION}/{eff_waba}/subscribed_apps"
+    headers = {"Authorization": "Bearer " + token}
+    try:
+        with httpx.Client(timeout=15.0) as http_client:
+            post_resp = http_client.post(url, headers=headers)
+            post_body = _parse_json_safe(post_resp)
+            get_resp = http_client.get(url, headers=headers)
+            get_body = _parse_json_safe(get_resp)
+            ok = post_resp.status_code in (200, 201) and bool(isinstance(post_body, dict) and post_body.get("success", True))
+            return {
+                "success": ok,
+                "waba_id": eff_waba,
+                "url": url,
+                "post_http_status": post_resp.status_code,
+                "post_response": post_body,
+                "get_http_status": get_resp.status_code,
+                "get_response": get_body,
+                "error": None if ok else f"POST HTTP {post_resp.status_code}: {post_resp.text}",
+            }
+    except Exception as e:
+        return {"success": False, "waba_id": eff_waba, "url": url, "error": str(e)}
+
+def get_whatsapp_webhook_logs() -> List[Dict[str, Any]]:
+    settings = get_settings()
+    raw = settings.get("whatsapp_webhook_logs_json") or "[]"
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+def log_whatsapp_webhook_request(
+    method: str,
+    path: str,
+    status_code: int = 200,
+    summary: str = "",
+    payload: Any = None,
+) -> None:
+    try:
+        logs = get_whatsapp_webhook_logs()
+        entry = {
+            "received_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "method": str(method or "POST").upper(),
+            "path": str(path or "/api/marketing/whatsapp/webhook"),
+            "status_code": int(status_code),
+            "summary": str(summary or ""),
+            "payload": payload,
+        }
+        logs.insert(0, entry)
+        save_setting("whatsapp_webhook_logs_json", json.dumps(logs[:50], ensure_ascii=False))
+    except Exception:
+        pass
+
 def send_whatsapp_message(
     to_phone: str,
     message_text: str = "",

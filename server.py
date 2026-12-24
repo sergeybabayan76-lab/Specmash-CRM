@@ -399,6 +399,9 @@ class WhatsAppChatReplyRequest(BaseModel):
     template_language: Optional[str] = "ru"
     template_params: Optional[List[str]] = None
 
+class WhatsAppSubscribeRequest(BaseModel):
+    waba_id: Optional[str] = None
+
 class UserPermissionsUpdate(BaseModel):
     permissions: Dict[str, Any]
 
@@ -1596,6 +1599,30 @@ def test_whatsapp_connection_endpoint(
 ):
     return database.test_whatsapp_connection()
 
+@app.post("/api/marketing/whatsapp/subscribe-app")
+def subscribe_whatsapp_app_endpoint(
+    req: Optional[WhatsAppSubscribeRequest] = None,
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+    role: Optional[str] = None,
+):
+    effective_role = check_effective_role(x_user_role, role)
+    if effective_role and effective_role != "admin":
+        raise HTTPException(status_code=403, detail="Подписка WABA на приложение разрешена только Администратору")
+    waba_id = (req.waba_id or "").strip() if req else ""
+    return database.subscribe_whatsapp_waba_app(waba_id=waba_id or None)
+
+@app.get("/api/marketing/whatsapp/subscribed-apps")
+def get_whatsapp_subscribed_apps_endpoint(
+    waba_id: Optional[str] = None,
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+    role: Optional[str] = None,
+):
+    return database.get_whatsapp_subscribed_apps(waba_id=(waba_id or "").strip() or None)
+
+@app.get("/api/marketing/whatsapp/webhook-logs")
+def get_whatsapp_webhook_logs_endpoint():
+    return database.get_whatsapp_webhook_logs()
+
 def _personalize_wa_text(raw: str, client_name: str, company: str) -> str:
     return (
         str(raw or "")
@@ -1759,29 +1786,52 @@ async def reply_whatsapp_chat_endpoint(
         pass
     return res
 
-def _handle_whatsapp_webhook_verify(hub_mode: Optional[str], hub_verify_token: Optional[str], hub_challenge: Optional[str]):
+def _handle_whatsapp_webhook_verify(request_path: str, hub_mode: Optional[str], hub_verify_token: Optional[str], hub_challenge: Optional[str]):
     expected_token = database.get_whatsapp_verify_token()
-    if hub_mode == "subscribe" and hub_verify_token and hub_verify_token == expected_token:
+    matched = (hub_mode == "subscribe" and bool(hub_verify_token) and hub_verify_token == expected_token)
+    database.log_whatsapp_webhook_request(
+        method="GET",
+        path=request_path,
+        status_code=200 if matched else 403,
+        summary=f"Verify hub.mode={hub_mode or ''}, result={'OK' if matched else 'FORBIDDEN'}",
+        payload={"hub.mode": hub_mode, "hub.challenge": hub_challenge, "token_matched": matched},
+    )
+    if matched:
         return PlainTextResponse(content=str(hub_challenge or ""), status_code=200)
     raise HTTPException(status_code=403, detail="Webhook verification failed")
 
 @app.get("/api/marketing/whatsapp/webhook")
 @app.get("/webhook/whatsapp")
 def verify_whatsapp_webhook(
+    request: Request,
     hub_mode: Optional[str] = Query(None, alias="hub.mode"),
     hub_verify_token: Optional[str] = Query(None, alias="hub.verify_token"),
     hub_challenge: Optional[str] = Query(None, alias="hub.challenge"),
 ):
-    return _handle_whatsapp_webhook_verify(hub_mode, hub_verify_token, hub_challenge)
+    return _handle_whatsapp_webhook_verify(request.url.path, hub_mode, hub_verify_token, hub_challenge)
 
 @app.post("/api/marketing/whatsapp/webhook")
 @app.post("/webhook/whatsapp")
 async def receive_whatsapp_webhook(request: Request):
+    raw_body = ""
     try:
         payload = await request.json()
     except Exception:
-        payload = {}
+        try:
+            raw_body = (await request.body()).decode("utf-8", errors="replace")[:2000]
+        except Exception:
+            raw_body = ""
+        payload = {"raw_body": raw_body} if raw_body else {}
     stats = await run_in_threadpool(database.process_whatsapp_webhook, payload)
+    summary = f"messages={stats.get('received_messages', 0)}, statuses={stats.get('updated_statuses', 0)}"
+    await run_in_threadpool(
+        database.log_whatsapp_webhook_request,
+        "POST",
+        request.url.path,
+        200,
+        summary,
+        payload,
+    )
     if (stats.get("received_messages") or 0) > 0 or (stats.get("updated_statuses") or 0) > 0:
         try:
             await manager.broadcast({

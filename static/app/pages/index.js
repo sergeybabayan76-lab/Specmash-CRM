@@ -13,6 +13,7 @@
       window.loadWhatsAppConfig();
       if (typeof window.loadWhatsAppChats === 'function') window.loadWhatsAppChats();
       window.loadWhatsAppLogs();
+      if (typeof window.loadWhatsAppWebhookLogs === 'function') window.loadWhatsAppWebhookLogs();
     }
   };
 
