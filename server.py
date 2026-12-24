@@ -391,6 +391,14 @@ class WhatsAppBroadcastRequest(BaseModel):
     template_language: Optional[str] = "ru"
     template_params: Optional[List[str]] = None
 
+class WhatsAppChatReplyRequest(BaseModel):
+    message: Optional[str] = ""
+    message_type: Optional[str] = "text"
+    sender_name: Optional[str] = ""
+    template_name: Optional[str] = None
+    template_language: Optional[str] = "ru"
+    template_params: Optional[List[str]] = None
+
 class UserPermissionsUpdate(BaseModel):
     permissions: Dict[str, Any]
 
@@ -1709,6 +1717,48 @@ def send_whatsapp_broadcast(
 def get_whatsapp_logs_endpoint():
     return database.get_whatsapp_logs()
 
+@app.get("/api/marketing/whatsapp/chats")
+def list_whatsapp_chats_endpoint(search: Optional[str] = ""):
+    return database.list_whatsapp_chats(search=search or "")
+
+@app.get("/api/marketing/whatsapp/chats/{phone}")
+def get_whatsapp_chat_endpoint(phone: str, mark_read: bool = True):
+    return database.get_whatsapp_chat_messages(phone, mark_read=mark_read)
+
+@app.post("/api/marketing/whatsapp/chats/{phone}/reply")
+async def reply_whatsapp_chat_endpoint(
+    phone: str,
+    req: WhatsAppChatReplyRequest,
+    x_user_name: Optional[str] = Header(None, alias="X-User-Name"),
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+):
+    eff_type = str(req.message_type or "text").strip().lower()
+    if eff_type == "text" and not (req.message or "").strip():
+        raise HTTPException(status_code=400, detail="Введите текст сообщения для ответа")
+    if eff_type == "template" and not (req.template_name or "").strip():
+        raise HTTPException(status_code=400, detail="Укажите имя шаблона Meta")
+
+    eff_sender = (req.sender_name or x_user_name or "").strip()
+    res = await run_in_threadpool(
+        database.reply_whatsapp_chat,
+        phone,
+        req.message or "",
+        eff_sender,
+        eff_type,
+        req.template_name,
+        req.template_language or "ru",
+        req.template_params,
+    )
+    try:
+        await manager.broadcast({
+            "type": "whatsapp_chat_updated",
+            "phone": res.get("phone") or database.normalize_whatsapp_phone(phone),
+            "direction": "out",
+        })
+    except Exception:
+        pass
+    return res
+
 def _handle_whatsapp_webhook_verify(hub_mode: Optional[str], hub_verify_token: Optional[str], hub_challenge: Optional[str]):
     expected_token = database.get_whatsapp_verify_token()
     if hub_mode == "subscribe" and hub_verify_token and hub_verify_token == expected_token:
@@ -1732,6 +1782,15 @@ async def receive_whatsapp_webhook(request: Request):
     except Exception:
         payload = {}
     stats = await run_in_threadpool(database.process_whatsapp_webhook, payload)
+    if (stats.get("received_messages") or 0) > 0 or (stats.get("updated_statuses") or 0) > 0:
+        try:
+            await manager.broadcast({
+                "type": "whatsapp_chat_updated",
+                "received_messages": stats.get("received_messages", 0),
+                "updated_statuses": stats.get("updated_statuses", 0),
+            })
+        except Exception:
+            pass
     return {"status": "ok", **stats}
 
 class ReminderDismissRequest(BaseModel):

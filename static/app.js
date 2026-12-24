@@ -354,6 +354,14 @@ function handleIncomingRealtimeMessage(msg) {
     } else if (state.currentTab === 'users') {
       loadUsers();
     }
+  } else if (msg.type === 'whatsapp_chat_updated') {
+    if ((msg.received_messages || 0) > 0) {
+      showToast('Новое входящее сообщение WhatsApp', 'info');
+    }
+    if (state.currentTab === 'marketing') {
+      if (typeof loadWhatsAppChats === 'function') loadWhatsAppChats(true);
+      if (typeof loadWhatsAppLogs === 'function') loadWhatsAppLogs();
+    }
   } else if (msg.type === 'user_unblocked') {
     if (state.currentTab === 'users') {
       loadUsers();
@@ -3099,6 +3107,32 @@ function renderDeals() {
   }
 }
 
+function summarizeDealsByCurrency(dealsList) {
+  const totals = { AMD: 0, USD: 0, EUR: 0 };
+  if (!Array.isArray(dealsList)) return totals;
+  dealsList.forEach(d => {
+    const curr = normalizeDealCurrency(d?.currency);
+    totals[curr] = (totals[curr] || 0) + (Number(d?.amount) || 0);
+  });
+  return totals;
+}
+
+function renderDealsCurrencyBreakdownHtml(byCurr) {
+  if (!byCurr || typeof byCurr !== 'object') return '<span>0 AMD</span>';
+  const entries = [
+    { code: 'AMD', val: Number(byCurr.AMD || 0), cls: 'bg-blue-50 text-blue-700 border-blue-200' },
+    { code: 'USD', val: Number(byCurr.USD || 0), cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+    { code: 'EUR', val: Number(byCurr.EUR || 0), cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' }
+  ];
+  const nonZero = entries.filter(e => Math.abs(e.val) > 0);
+  if (nonZero.length === 0) {
+    return '<span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200">0 AMD</span>';
+  }
+  return nonZero
+    .map(e => `<span class="px-2 py-0.5 rounded-md border ${e.cls}">${formatMoney(e.val, e.code)}</span>`)
+    .join('');
+}
+
 function renderKanban() {
   const wrapper = document.getElementById('kanban-columns-wrapper');
   if (!wrapper) return;
@@ -3158,7 +3192,8 @@ function renderKanban() {
 
   wrapper.innerHTML = activeStages.map(stage => {
     const stageDeals = sortedDeals.filter(d => d.stage === stage.id);
-    const stageTotal = stageDeals.reduce((sum, d) => sum + (d.amount || 0), 0);
+    const stageByCurrency = summarizeDealsByCurrency(stageDeals);
+    const stageTotalText = formatMultiCurrencyBreakdown(stageByCurrency);
 
     return `
       <div class="kanban-col flex-shrink-0" data-stage="${stage.id}">
@@ -3168,7 +3203,7 @@ function renderKanban() {
               <span>${stage.label}</span>
               <span class="bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded-full text-[11px] font-mono font-bold">${stageDeals.length}</span>
             </div>
-            <div class="text-[10px] font-mono text-slate-400 mt-0.5">${formatMoney(stageTotal)}</div>
+            <div class="text-[10px] font-mono text-slate-400 mt-0.5">${stageTotalText}</div>
           </div>
           <button onclick="openDealModal(null, '${stage.id}', '${state.dealsDepartment}')" class="text-slate-400 hover:text-blue-600 p-1 rounded hover:bg-slate-100" title="${isPartsDept ? 'Оформить продажу' : 'Добавить наряд'}">
             <i data-lucide="plus" class="w-4 h-4"></i>
@@ -3259,11 +3294,18 @@ function renderDealsList() {
 
   const sortedDeals = sortDealsByOrder(filteredDeals);
 
-  const totalAmount = sortedDeals.reduce((sum, d) => sum + (d.amount || 0), 0);
+  const totalsByCurrency = summarizeDealsByCurrency(sortedDeals);
   const totalCountEl = document.getElementById('deals-list-total-count');
   const totalAmountEl = document.getElementById('deals-list-total-amount');
   if (totalCountEl) totalCountEl.textContent = sortedDeals.length;
-  if (totalAmountEl) totalAmountEl.textContent = formatMoney(totalAmount);
+  if (totalAmountEl) {
+    const hasMultiOrForeign = isSalesDept || Math.abs(totalsByCurrency.USD) > 0 || Math.abs(totalsByCurrency.EUR) > 0;
+    if (hasMultiOrForeign) {
+      totalAmountEl.innerHTML = renderDealsCurrencyBreakdownHtml(totalsByCurrency);
+    } else {
+      totalAmountEl.textContent = formatMoney(totalsByCurrency.AMD, 'AMD');
+    }
+  }
 
   if (sortedDeals.length === 0) {
     let emptyMsg = 'Заказ-наряды не найдены по заданным условиям';
@@ -10009,6 +10051,384 @@ async function loadWhatsAppLogs() {
     }).join('');
   } catch (err) {
     console.error('Error loading WhatsApp logs:', err);
+  }
+}
+
+// --- 4.1 Incoming WhatsApp Chats (Browser Reply Inbox) ---
+let _waChatsCache = [];
+let _waActiveChatPhone = '';
+let _waActiveChatData = null;
+let _waChatsSearchTimer = null;
+
+function debouncedLoadWhatsAppChats() {
+  if (_waChatsSearchTimer) clearTimeout(_waChatsSearchTimer);
+  _waChatsSearchTimer = setTimeout(() => {
+    loadWhatsAppChats(true);
+  }, 220);
+}
+
+function formatWaChatTimeShort(tsStr) {
+  if (!tsStr) return '';
+  const s = String(tsStr).trim();
+  const parts = s.split(' ');
+  if (parts.length >= 2) {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (parts[0] === todayStr) return parts[1].slice(0, 5);
+    const dParts = parts[0].split('-');
+    if (dParts.length === 3) return `${dParts[2]}.${dParts[1]} ${parts[1].slice(0, 5)}`;
+  }
+  return s.slice(0, 16);
+}
+
+function renderWaChatBubbleStatus(msg) {
+  if (!msg || msg.direction !== 'out') return '';
+  const st = String(msg.status || '').toLowerCase();
+  const detailTitle = escapeHtml(msg.detail || '');
+  if (st === 'read') return `<span class="text-sky-500 font-bold" title="Прочитано ${detailTitle}">✓✓</span>`;
+  if (st === 'delivered') return `<span class="text-slate-500 font-bold" title="Доставлено ${detailTitle}">✓✓</span>`;
+  if (st === 'sent') return `<span class="text-slate-400 font-bold" title="Отправлено ${detailTitle}">✓</span>`;
+  if (st === 'accepted') return `<span class="text-sky-600" title="Принято Meta (ожидается Webhook) ${detailTitle}">⏱ Принято</span>`;
+  if (st === 'simulated') return `<span class="text-amber-600" title="Тестовый режим">тест</span>`;
+  if (st === 'failed') return `<span class="text-rose-600 font-bold" title="${detailTitle}">❌ ошибка</span>`;
+  return '';
+}
+
+function getWaChatInitials(name, phone) {
+  const clean = String(name || '').trim();
+  if (clean && !clean.startsWith('+')) {
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+    return clean.slice(0, 2).toUpperCase();
+  }
+  const digits = cleanWaPhoneDigits(phone);
+  return digits ? digits.slice(-2) : 'WA';
+}
+
+async function loadWhatsAppChats(silent = false) {
+  const listEl = document.getElementById('wa-chats-list');
+  if (!listEl) return;
+  const search = (document.getElementById('wa-chats-search')?.value || '').trim();
+  try {
+    const url = search
+      ? `/api/marketing/whatsapp/chats?search=${encodeURIComponent(search)}`
+      : '/api/marketing/whatsapp/chats';
+    const res = await fetch(url);
+    if (!res.ok) return;
+    const chats = await res.json();
+    _waChatsCache = Array.isArray(chats) ? chats : [];
+
+    const totalUnread = _waChatsCache.reduce((acc, c) => acc + (Number(c.unread_count) || 0), 0);
+    const badgeEl = document.getElementById('wa-chats-unread-total');
+    if (badgeEl) {
+      if (totalUnread > 0) {
+        badgeEl.textContent = `${totalUnread} новых`;
+        badgeEl.classList.remove('hidden');
+      } else {
+        badgeEl.classList.add('hidden');
+      }
+    }
+
+    renderWhatsAppChatsList();
+
+    if (_waActiveChatPhone) {
+      await openWhatsAppChat(_waActiveChatPhone, true);
+    } else if (!silent && _waChatsCache.length > 0) {
+      await openWhatsAppChat(_waChatsCache[0].phone, false);
+    }
+  } catch (err) {
+    console.error('Error loading WhatsApp chats:', err);
+  }
+}
+
+function renderWhatsAppChatsList() {
+  const listEl = document.getElementById('wa-chats-list');
+  if (!listEl) return;
+  if (!_waChatsCache || _waChatsCache.length === 0) {
+    listEl.innerHTML = '<div class="p-6 text-center text-slate-400 text-xs">Входящих сообщений пока нет. Как только клиент напишет на ваш WhatsApp Business, диалог появится здесь.</div>';
+    return;
+  }
+
+  listEl.innerHTML = _waChatsCache.map(c => {
+    const isActive = c.phone === _waActiveChatPhone;
+    const initials = getWaChatInitials(c.display_name, c.phone);
+    const unread = Number(c.unread_count || 0);
+    const timeShort = formatWaChatTimeShort(c.last_message_at);
+    const windowDot = c.within_24h
+      ? '<span class="w-2 h-2 rounded-full bg-emerald-500 inline-block shrink-0" title="24ч окно открыто"></span>'
+      : '<span class="w-2 h-2 rounded-full bg-slate-300 inline-block shrink-0" title="Более 24ч с последнего входящего"></span>';
+    const subCompany = c.company ? ` • ${escapeHtml(c.company)}` : '';
+
+    return `
+      <button type="button" onclick="openWhatsAppChat('${escapeHtml(c.phone)}', false)" class="w-full text-left px-3 py-2.5 flex items-start gap-2.5 transition-colors ${isActive ? 'bg-emerald-50/90 border-l-4 border-emerald-600' : 'hover:bg-slate-50 border-l-4 border-transparent'}">
+        <div class="w-9 h-9 rounded-full ${isActive ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700'} flex items-center justify-center font-bold text-xs shrink-0 mt-0.5">
+          ${escapeHtml(initials)}
+        </div>
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center justify-between gap-1.5">
+            <div class="font-bold text-xs text-slate-900 truncate flex items-center gap-1.5">
+              ${windowDot}
+              <span class="truncate">${escapeHtml(c.display_name || ('+' + c.phone))}</span>
+            </div>
+            <span class="text-[10px] font-mono text-slate-400 shrink-0">${escapeHtml(timeShort)}</span>
+          </div>
+          <div class="text-[10px] text-slate-400 font-mono truncate">+${escapeHtml(c.phone)}${subCompany}</div>
+          <div class="flex items-center justify-between gap-2 mt-0.5">
+            <div class="text-[11px] text-slate-600 truncate">${escapeHtml(c.last_message || 'Нет сообщений')}</div>
+            ${unread > 0 ? `<span class="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white text-[10px] font-bold font-mono shrink-0">${unread}</span>` : ''}
+          </div>
+        </div>
+      </button>
+    `;
+  }).join('');
+}
+
+async function openWhatsAppChatByInput() {
+  const input = document.getElementById('wa-new-chat-phone');
+  const digits = cleanWaPhoneDigits(input?.value || '');
+  if (!digits || digits.length < 7) {
+    showToast('Введите корректный номер телефона (например, +37491848404)', 'error');
+    return;
+  }
+  if (input) input.value = '';
+  await openWhatsAppChat(digits, false);
+}
+
+async function openWhatsAppChat(phone, isBackgroundRefresh = false) {
+  const cleanPhone = cleanWaPhoneDigits(phone);
+  if (!cleanPhone) return;
+  _waActiveChatPhone = cleanPhone;
+  renderWhatsAppChatsList();
+
+  try {
+    const res = await fetch(`/api/marketing/whatsapp/chats/${encodeURIComponent(cleanPhone)}?mark_read=${isBackgroundRefresh ? 'false' : 'true'}`);
+    if (!res.ok) return;
+    const chat = await res.json();
+    _waActiveChatData = chat;
+
+    // Clear unread count in local cache after opening
+    if (!isBackgroundRefresh) {
+      const cached = _waChatsCache.find(c => c.phone === cleanPhone);
+      if (cached && cached.unread_count > 0) {
+        cached.unread_count = 0;
+        const totalUnread = _waChatsCache.reduce((acc, c) => acc + (Number(c.unread_count) || 0), 0);
+        const badgeEl = document.getElementById('wa-chats-unread-total');
+        if (badgeEl) {
+          if (totalUnread > 0) {
+            badgeEl.textContent = `${totalUnread} новых`;
+            badgeEl.classList.remove('hidden');
+          } else {
+            badgeEl.classList.add('hidden');
+          }
+        }
+        renderWhatsAppChatsList();
+      }
+    }
+
+    const avatarEl = document.getElementById('wa-chat-active-avatar');
+    const nameEl = document.getElementById('wa-chat-active-name');
+    const metaEl = document.getElementById('wa-chat-active-meta');
+    const winPill = document.getElementById('wa-chat-window-pill');
+    const clientBtn = document.getElementById('wa-chat-open-client-btn');
+    const expiredHint = document.getElementById('wa-chat-expired-hint');
+    const replyInput = document.getElementById('wa-chat-reply-input');
+    const replyBtn = document.getElementById('btn-wa-chat-reply-send');
+
+    if (avatarEl) {
+      avatarEl.textContent = getWaChatInitials(chat.display_name, cleanPhone);
+      avatarEl.className = 'w-9 h-9 rounded-full bg-emerald-600 text-white flex items-center justify-center font-bold text-xs shrink-0';
+    }
+    if (nameEl) nameEl.textContent = chat.display_name || `+${cleanPhone}`;
+    if (metaEl) {
+      const metaParts = [`+${cleanPhone}`];
+      if (chat.company) metaParts.push(chat.company);
+      if (chat.profile_name && chat.profile_name !== chat.display_name) metaParts.push(`WA: ${chat.profile_name}`);
+      metaEl.textContent = metaParts.join(' • ');
+    }
+
+    if (winPill) {
+      winPill.classList.remove('hidden');
+      if (chat.within_24h) {
+        winPill.className = 'px-2.5 py-1 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200';
+        winPill.textContent = `🟢 24ч окно открыто (~${chat.hours_left_24h}ч)`;
+      } else {
+        winPill.className = 'px-2.5 py-1 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200';
+        winPill.textContent = '🟠 Вне 24ч окна (нужен шаблон)';
+      }
+    }
+
+    if (expiredHint) {
+      expiredHint.classList.toggle('hidden', Boolean(chat.within_24h));
+    }
+
+    if (clientBtn) {
+      if (chat.client_id) {
+        clientBtn.classList.remove('hidden');
+        clientBtn.onclick = () => {
+          if (typeof openClientModal === 'function') openClientModal(chat.client_id);
+        };
+      } else {
+        clientBtn.classList.add('hidden');
+        clientBtn.onclick = null;
+      }
+    }
+
+    if (replyInput) {
+      replyInput.disabled = false;
+      replyInput.placeholder = chat.within_24h
+        ? 'Напишите ответ клиенту в WhatsApp... (Enter — отправить, Shift+Enter — перенос)'
+        : 'Напишите сообщение (если клиент не писал >24ч, лучше отправить шаблон Meta)...';
+    }
+    if (replyBtn) replyBtn.disabled = false;
+
+    renderWhatsAppChatMessages(chat.messages || []);
+  } catch (err) {
+    console.error('Error opening WhatsApp chat:', err);
+  }
+}
+
+function renderWhatsAppChatMessages(messages) {
+  const box = document.getElementById('wa-chat-messages');
+  if (!box) return;
+  if (!Array.isArray(messages) || messages.length === 0) {
+    box.innerHTML = `
+      <div class="h-full flex flex-col items-center justify-center text-center text-slate-500 space-y-1.5 px-4">
+        <div class="text-xs font-semibold text-slate-700">История переписки с +${escapeHtml(_waActiveChatPhone)} пока пуста</div>
+        <div class="text-[11px] text-slate-500">Вы можете отправить ответ или шаблон Meta прямо отсюда.</div>
+      </div>
+    `;
+    return;
+  }
+
+  const wasNearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 80;
+  box.innerHTML = messages.map(m => {
+    const isOut = m.direction === 'out';
+    const alignCls = isOut ? 'justify-end' : 'justify-start';
+    const bubbleCls = isOut
+      ? 'bg-[#d9fdd3] text-slate-900 border border-emerald-200/80 rounded-2xl rounded-tr-sm'
+      : 'bg-white text-slate-900 border border-slate-200/80 rounded-2xl rounded-tl-sm';
+    const senderLine = isOut && m.sender_name
+      ? `<div class="text-[10px] font-semibold text-emerald-800 mb-0.5">${escapeHtml(m.sender_name)}</div>`
+      : '';
+    const tplPill = m.type === 'template' && m.template
+      ? `<div class="inline-block mb-1 px-1.5 py-0.5 rounded bg-emerald-100/80 text-emerald-800 font-mono text-[9px] font-semibold">Шаблон: ${escapeHtml(m.template)}${m.template_language ? ' (' + escapeHtml(m.template_language) + ')' : ''}</div>`
+      : '';
+    const errorLine = m.status === 'failed' && m.detail
+      ? `<div class="mt-1 text-[10px] text-rose-700 bg-rose-50 border border-rose-200 rounded px-1.5 py-0.5 font-mono break-all">${escapeHtml(m.detail)}</div>`
+      : '';
+    const timeShort = formatWaChatTimeShort(m.timestamp);
+    const statusHtml = renderWaChatBubbleStatus(m);
+
+    return `
+      <div class="flex ${alignCls}">
+        <div class="max-w-[82%] sm:max-w-[75%] px-3 py-2 shadow-2xs text-xs leading-relaxed ${bubbleCls}">
+          ${senderLine}
+          ${tplPill}
+          <div class="whitespace-pre-wrap break-words">${escapeHtml(m.text || '')}</div>
+          ${errorLine}
+          <div class="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-slate-400 font-mono">
+            <span>${escapeHtml(timeShort)}</span>
+            ${statusHtml}
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  if (wasNearBottom || messages.length <= 20) {
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+function handleWhatsAppChatReplyKeydown(e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendWhatsAppChatReply(e);
+  }
+}
+
+async function sendWhatsAppChatReply(e) {
+  if (e && e.preventDefault) e.preventDefault();
+  if (!_waActiveChatPhone) {
+    showToast('Выберите чат для отправки ответа', 'error');
+    return;
+  }
+  const input = document.getElementById('wa-chat-reply-input');
+  const text = (input?.value || '').trim();
+  if (!text) return;
+
+  const btn = document.getElementById('btn-wa-chat-reply-send');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span>Отправка...</span>';
+  }
+  try {
+    const res = await fetch(`/api/marketing/whatsapp/chats/${encodeURIComponent(_waActiveChatPhone)}/reply`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Role': state.currentUser?.role || ''
+      },
+      body: JSON.stringify({
+        message: text,
+        message_type: 'text',
+        sender_name: state.currentUser?.full_name || state.currentUser?.username || ''
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || data.error || 'Ошибка отправки ответа');
+
+    if (input) input.value = '';
+    if (data.success === false) {
+      showToast(data.error || 'Meta отклонила сообщение (см. детали в чате)', 'error');
+    } else if (data.simulated) {
+      showToast('Ответ сохранён (тестовый режим симуляции)', 'info');
+    }
+    await loadWhatsAppChats(true);
+    await loadWhatsAppLogs();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i data-lucide="send" class="w-3.5 h-3.5"></i><span>Отправить</span>';
+      if (window.lucide) lucide.createIcons();
+    }
+  }
+}
+
+async function sendWhatsAppChatTemplateQuick() {
+  if (!_waActiveChatPhone) return;
+  const tplName = (document.getElementById('wa-template-name')?.value || 'parts').trim() || 'parts';
+  const tplLang = (document.getElementById('wa-template-lang')?.value || 'ru').trim() || 'ru';
+  const rawParams = (document.getElementById('wa-template-params')?.value || '');
+  const tplParams = rawParams.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+
+  try {
+    const res = await fetch(`/api/marketing/whatsapp/chats/${encodeURIComponent(_waActiveChatPhone)}/reply`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Role': state.currentUser?.role || ''
+      },
+      body: JSON.stringify({
+        message: '',
+        message_type: 'template',
+        sender_name: state.currentUser?.full_name || state.currentUser?.username || '',
+        template_name: tplName,
+        template_language: tplLang,
+        template_params: tplParams
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      throw new Error(data.error || data.detail || 'Ошибка отправки шаблона');
+    }
+    showToast(`Шаблон «${tplName}» (${tplLang}) отправлен клиенту (+${_waActiveChatPhone})`, 'info');
+    await loadWhatsAppChats(true);
+    await loadWhatsAppLogs();
+  } catch (err) {
+    showToast(err.message, 'error');
+    await loadWhatsAppChats(true);
   }
 }
 

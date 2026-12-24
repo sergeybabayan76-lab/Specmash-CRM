@@ -11,6 +11,7 @@
     settings: () => window.loadAdminSettings(),
     marketing: () => {
       window.loadWhatsAppConfig();
+      if (typeof window.loadWhatsAppChats === 'function') window.loadWhatsAppChats();
       window.loadWhatsAppLogs();
     }
   };

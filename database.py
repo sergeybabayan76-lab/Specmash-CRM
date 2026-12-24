@@ -4750,6 +4750,378 @@ def save_whatsapp_log(entry: Dict[str, Any]) -> None:
     logs = logs[:250]
     save_setting("whatsapp_logs_json", json.dumps(logs, ensure_ascii=False))
 
+def get_whatsapp_chats_store() -> Dict[str, Any]:
+    """Load persisted WhatsApp chat threads keyed by normalized phone digits."""
+    settings = get_settings()
+    raw = settings.get("whatsapp_chats_json") or ""
+    store: Dict[str, Any] = {}
+    if raw:
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+            if isinstance(parsed, dict):
+                store = parsed
+        except Exception:
+            store = {}
+    # Seed from legacy whatsapp_incoming_json if chats store is empty
+    if not store:
+        raw_in = settings.get("whatsapp_incoming_json") or "[]"
+        try:
+            legacy_in = json.loads(raw_in) if isinstance(raw_in, str) else raw_in
+            if isinstance(legacy_in, list) and legacy_in:
+                for rec in reversed(legacy_in):
+                    if not isinstance(rec, dict):
+                        continue
+                    phone = normalize_whatsapp_phone(rec.get("from") or "")
+                    if not phone:
+                        continue
+                    ts_str = str(rec.get("received_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                    try:
+                        ts_val = int(datetime.strptime(ts_str[:19], "%Y-%m-%d %H:%M:%S").timestamp())
+                    except Exception:
+                        ts_val = int(time.time())
+                    body = str(rec.get("body") or f"[{rec.get('type') or 'Сообщение'}]")
+                    _append_message_to_chat_store(
+                        store,
+                        phone=phone,
+                        direction="in",
+                        text=body,
+                        msg_type=str(rec.get("type") or "text"),
+                        wamid=str(rec.get("wamid") or ""),
+                        timestamp_str=ts_str,
+                        ts_epoch=ts_val,
+                        status="received",
+                        increment_unread=True,
+                    )
+        except Exception:
+            pass
+    return store
+
+def save_whatsapp_chats_store(store: Dict[str, Any]) -> None:
+    if not isinstance(store, dict):
+        return
+    # Keep at most 120 most recent conversations, 100 messages per conversation
+    items = sorted(
+        store.items(),
+        key=lambda kv: int((kv[1] or {}).get("last_message_ts") or 0),
+        reverse=True,
+    )[:120]
+    trimmed: Dict[str, Any] = {}
+    for phone, chat in items:
+        if not isinstance(chat, dict):
+            continue
+        msgs = chat.get("messages") or []
+        if isinstance(msgs, list) and len(msgs) > 100:
+            chat["messages"] = msgs[-100:]
+        trimmed[phone] = chat
+    save_setting("whatsapp_chats_json", json.dumps(trimmed, ensure_ascii=False))
+
+def _extract_whatsapp_incoming_text(msg: Dict[str, Any]) -> str:
+    msg_type = str(msg.get("type") or "unknown").strip().lower()
+    if msg_type == "text" and isinstance(msg.get("text"), dict):
+        return str(msg["text"].get("body") or "").strip() or "[Пустое сообщение]"
+    if msg_type == "button" and isinstance(msg.get("button"), dict):
+        return str(msg["button"].get("text") or msg["button"].get("payload") or "[Кнопка]").strip()
+    if msg_type == "interactive" and isinstance(msg.get("interactive"), dict):
+        inter = msg["interactive"]
+        for k in ("button_reply", "list_reply"):
+            if isinstance(inter.get(k), dict):
+                title = inter[k].get("title") or inter[k].get("id") or ""
+                if title:
+                    return str(title).strip()
+        return "[Интерактивный ответ]"
+    if msg_type in ("image", "video", "document"):
+        media_obj = msg.get(msg_type) if isinstance(msg.get(msg_type), dict) else {}
+        caption = str(media_obj.get("caption") or "").strip()
+        fname = str(media_obj.get("filename") or "").strip()
+        labels = {"image": "📷 Изображение", "video": "🎬 Видео", "document": "📄 Документ"}
+        prefix = labels.get(msg_type, f"[{msg_type}]")
+        if fname:
+            prefix = f"{prefix}: {fname}"
+        return f"{prefix} — {caption}" if caption else prefix
+    if msg_type in ("audio", "voice"):
+        return "🎤 Голосовое / аудиосообщение"
+    if msg_type == "sticker":
+        return "😊 Стикер"
+    if msg_type == "location" and isinstance(msg.get("location"), dict):
+        loc = msg["location"]
+        name = loc.get("name") or loc.get("address") or ""
+        lat = loc.get("latitude")
+        lng = loc.get("longitude")
+        coords = f"{lat}, {lng}" if lat is not None and lng is not None else ""
+        return f"📍 Геолокация: {name or coords}".strip()
+    if msg_type == "reaction" and isinstance(msg.get("reaction"), dict):
+        emoji = msg["reaction"].get("emoji") or ""
+        return f"Реакция: {emoji}" if emoji else "Реакция"
+    if msg_type == "contacts":
+        return "👤 Отправлен контакт"
+    return f"[{msg_type}]"
+
+def _append_message_to_chat_store(
+    store: Dict[str, Any],
+    phone: str,
+    direction: str,
+    text: str,
+    msg_type: str = "text",
+    wamid: str = "",
+    timestamp_str: Optional[str] = None,
+    ts_epoch: Optional[int] = None,
+    status: str = "received",
+    profile_name: str = "",
+    sender_name: str = "",
+    template_name: Optional[str] = None,
+    template_language: Optional[str] = None,
+    detail: str = "",
+    increment_unread: bool = False,
+) -> Dict[str, Any]:
+    clean_phone = normalize_whatsapp_phone(phone)
+    if not clean_phone:
+        return {}
+    now_epoch = int(ts_epoch if ts_epoch is not None else time.time())
+    ts_str = timestamp_str or datetime.fromtimestamp(now_epoch).strftime("%Y-%m-%d %H:%M:%S")
+
+    chat = store.get(clean_phone)
+    if not isinstance(chat, dict):
+        chat = {
+            "phone": clean_phone,
+            "profile_name": "",
+            "unread_count": 0,
+            "last_message": "",
+            "last_message_at": ts_str,
+            "last_message_ts": now_epoch,
+            "last_incoming_at": "",
+            "last_incoming_ts": 0,
+            "messages": [],
+        }
+        store[clean_phone] = chat
+
+    if profile_name and str(profile_name).strip():
+        chat["profile_name"] = str(profile_name).strip()
+
+    msgs = chat.get("messages")
+    if not isinstance(msgs, list):
+        msgs = []
+        chat["messages"] = msgs
+
+    # Deduplicate by wamid if present
+    clean_wamid = str(wamid or "").strip()
+    if clean_wamid:
+        for existing in msgs:
+            if isinstance(existing, dict) and str(existing.get("id") or "").strip() == clean_wamid:
+                return existing
+
+    entry = {
+        "id": clean_wamid or f"local_{now_epoch}_{len(msgs)}",
+        "direction": direction,
+        "type": msg_type or "text",
+        "text": str(text or ""),
+        "template": template_name,
+        "template_language": template_language,
+        "status": status,
+        "timestamp": ts_str,
+        "ts": now_epoch,
+        "sender_name": str(sender_name or ""),
+        "detail": str(detail or ""),
+    }
+    msgs.append(entry)
+    if len(msgs) > 100:
+        chat["messages"] = msgs[-100:]
+
+    chat["last_message"] = entry["text"][:200]
+    if now_epoch >= int(chat.get("last_message_ts") or 0):
+        chat["last_message_at"] = ts_str
+        chat["last_message_ts"] = now_epoch
+
+    if direction == "in":
+        if now_epoch >= int(chat.get("last_incoming_ts") or 0):
+            chat["last_incoming_at"] = ts_str
+            chat["last_incoming_ts"] = now_epoch
+        if increment_unread:
+            chat["unread_count"] = int(chat.get("unread_count") or 0) + 1
+
+    return entry
+
+def _build_client_phone_lookup() -> Dict[str, Dict[str, Any]]:
+    """Build exact and last-8-digit phone lookup across CRM clients and their additional contacts."""
+    lookup: Dict[str, Dict[str, Any]] = {}
+    try:
+        clients = list_clients()
+    except Exception:
+        clients = []
+    for c in clients:
+        if not isinstance(c, dict):
+            continue
+        phones_to_index = []
+        if c.get("phone"):
+            phones_to_index.append(c.get("phone"))
+        if c.get("secondary_contact_phone"):
+            phones_to_index.append(c.get("secondary_contact_phone"))
+        extra = c.get("additional_contacts")
+        if isinstance(extra, list):
+            for ac in extra:
+                if isinstance(ac, dict) and ac.get("phone"):
+                    phones_to_index.append(ac.get("phone"))
+        for raw_p in phones_to_index:
+            norm = normalize_whatsapp_phone(raw_p)
+            if not norm:
+                continue
+            lookup.setdefault(norm, c)
+            if len(norm) >= 8:
+                lookup.setdefault(norm[-8:], c)
+    return lookup
+
+def _match_client_by_phone(phone: str, lookup: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    norm = normalize_whatsapp_phone(phone)
+    if not norm:
+        return None
+    if norm in lookup:
+        return lookup[norm]
+    if len(norm) >= 8 and norm[-8:] in lookup:
+        return lookup[norm[-8:]]
+    return None
+
+def list_whatsapp_chats(search: str = "") -> List[Dict[str, Any]]:
+    store = get_whatsapp_chats_store()
+    client_lookup = _build_client_phone_lookup()
+    now_ts = int(time.time())
+    q = str(search or "").strip().lower()
+    q_digits = normalize_whatsapp_phone(q) if q else ""
+
+    result: List[Dict[str, Any]] = []
+    for phone, chat in store.items():
+        if not isinstance(chat, dict):
+            continue
+        clean_phone = normalize_whatsapp_phone(phone)
+        if not clean_phone:
+            continue
+        matched_client = _match_client_by_phone(clean_phone, client_lookup)
+        client_id = matched_client.get("id") if matched_client else None
+        client_name = str(matched_client.get("name") or "").strip() if matched_client else ""
+        company = str(matched_client.get("company") or "").strip() if matched_client else ""
+        profile_name = str(chat.get("profile_name") or "").strip()
+        display_name = client_name or profile_name or f"+{clean_phone}"
+
+        last_in_ts = int(chat.get("last_incoming_ts") or 0)
+        elapsed_in = (now_ts - last_in_ts) if last_in_ts > 0 else 9999999
+        within_24h = last_in_ts > 0 and elapsed_in <= 86400
+        hours_left_24h = max(0, int((86400 - elapsed_in) // 3600)) if within_24h else 0
+
+        if q:
+            haystack = f"{display_name} {profile_name} {company} {clean_phone} {chat.get('last_message') or ''}".lower()
+            if q not in haystack and not (q_digits and q_digits in clean_phone):
+                continue
+
+        msgs = chat.get("messages") if isinstance(chat.get("messages"), list) else []
+        result.append({
+            "phone": clean_phone,
+            "display_name": display_name,
+            "profile_name": profile_name,
+            "client_id": client_id,
+            "client_name": client_name,
+            "company": company,
+            "unread_count": int(chat.get("unread_count") or 0),
+            "last_message": str(chat.get("last_message") or ""),
+            "last_message_at": str(chat.get("last_message_at") or ""),
+            "last_message_ts": int(chat.get("last_message_ts") or 0),
+            "last_incoming_at": str(chat.get("last_incoming_at") or ""),
+            "within_24h": within_24h,
+            "hours_left_24h": hours_left_24h,
+            "total_messages": len(msgs),
+        })
+
+    result.sort(key=lambda item: (item["last_message_ts"], item["unread_count"]), reverse=True)
+    return result
+
+def get_whatsapp_chat_messages(phone: str, mark_read: bool = True) -> Dict[str, Any]:
+    clean_phone = normalize_whatsapp_phone(phone)
+    store = get_whatsapp_chats_store()
+    chat = store.get(clean_phone)
+    if mark_read and isinstance(chat, dict) and int(chat.get("unread_count") or 0) > 0:
+        chat["unread_count"] = 0
+        save_whatsapp_chats_store(store)
+
+    client_lookup = _build_client_phone_lookup()
+    matched_client = _match_client_by_phone(clean_phone, client_lookup)
+    client_id = matched_client.get("id") if matched_client else None
+    client_name = str(matched_client.get("name") or "").strip() if matched_client else ""
+    company = str(matched_client.get("company") or "").strip() if matched_client else ""
+    profile_name = str((chat or {}).get("profile_name") or "").strip()
+    display_name = client_name or profile_name or (f"+{clean_phone}" if clean_phone else "")
+
+    now_ts = int(time.time())
+    last_in_ts = int((chat or {}).get("last_incoming_ts") or 0)
+    elapsed_in = (now_ts - last_in_ts) if last_in_ts > 0 else 9999999
+    within_24h = last_in_ts > 0 and elapsed_in <= 86400
+    hours_left_24h = max(0, int((86400 - elapsed_in) // 3600)) if within_24h else 0
+
+    msgs = (chat or {}).get("messages") if isinstance((chat or {}).get("messages"), list) else []
+    return {
+        "phone": clean_phone,
+        "display_name": display_name,
+        "profile_name": profile_name,
+        "client_id": client_id,
+        "client_name": client_name,
+        "company": company,
+        "within_24h": within_24h,
+        "hours_left_24h": hours_left_24h,
+        "last_incoming_at": str((chat or {}).get("last_incoming_at") or ""),
+        "unread_count": int((chat or {}).get("unread_count") or 0),
+        "messages": msgs,
+    }
+
+def reply_whatsapp_chat(
+    phone: str,
+    message_text: str = "",
+    sender_name: str = "",
+    message_type: str = "text",
+    template_name: Optional[str] = None,
+    template_language: str = "ru",
+    template_params: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    clean_phone = normalize_whatsapp_phone(phone)
+    if not clean_phone or len(clean_phone) < 7:
+        return {"success": False, "error": "Некорректный номер телефона получателя"}
+
+    eff_type = str(message_type or "text").strip().lower()
+    if eff_type not in ("text", "template"):
+        eff_type = "template" if (template_name or "").strip() else "text"
+
+    send_res = send_whatsapp_message(
+        to_phone=clean_phone,
+        message_text=message_text,
+        template_name=template_name if eff_type == "template" else None,
+        template_language=template_language or "ru",
+        template_params=template_params if eff_type == "template" else None,
+        message_type=eff_type,
+    )
+
+    log_entry = send_res.get("log") if isinstance(send_res.get("log"), dict) else {}
+    msg_text = str(log_entry.get("text") or message_text or "").strip()
+    store = get_whatsapp_chats_store()
+    chat_msg = _append_message_to_chat_store(
+        store,
+        phone=clean_phone,
+        direction="out",
+        text=msg_text,
+        msg_type=eff_type,
+        wamid=str(send_res.get("wamid") or log_entry.get("wamid") or ""),
+        timestamp_str=log_entry.get("sent_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        ts_epoch=int(time.time()),
+        status=str(send_res.get("status") or log_entry.get("status") or ("accepted" if send_res.get("success") else "failed")),
+        sender_name=sender_name,
+        template_name=template_name if eff_type == "template" else None,
+        template_language=template_language if eff_type == "template" else None,
+        detail=str(log_entry.get("detail") or send_res.get("error") or ""),
+        increment_unread=False,
+    )
+    if clean_phone in store:
+        store[clean_phone]["unread_count"] = 0
+    save_whatsapp_chats_store(store)
+    return {
+        **send_res,
+        "chat_message": chat_msg,
+        "phone": clean_phone,
+    }
+
 def _format_meta_webhook_errors(errors: Any) -> tuple:
     if not isinstance(errors, list) or not errors:
         return None, ""
@@ -4778,10 +5150,13 @@ def process_whatsapp_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
         return {"updated_statuses": 0, "received_messages": 0}
 
     logs = get_whatsapp_logs()
+    chats_store = get_whatsapp_chats_store()
     logs_modified = False
+    chats_modified = False
     updated_statuses = 0
     received_messages = 0
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_ts = int(time.time())
 
     # Map wamid -> index in logs for fast lookup
     wamid_index: Dict[str, int] = {}
@@ -4810,6 +5185,19 @@ def process_whatsapp_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
             value = change.get("value") or {}
             if not isinstance(value, dict):
                 continue
+
+            # Map wa_id -> WhatsApp profile name from contacts[]
+            contact_profiles: Dict[str, str] = {}
+            contacts = value.get("contacts") or []
+            if isinstance(contacts, list):
+                for ct in contacts:
+                    if not isinstance(ct, dict):
+                        continue
+                    c_wa_id = normalize_whatsapp_phone(ct.get("wa_id") or "")
+                    prof = ct.get("profile") if isinstance(ct.get("profile"), dict) else {}
+                    p_name = str(prof.get("name") or "").strip()
+                    if c_wa_id and p_name:
+                        contact_profiles[c_wa_id] = p_name
 
             # 1. Delivery status updates: sent, delivered, read, failed
             statuses = value.get("statuses") or []
@@ -4880,6 +5268,20 @@ def process_whatsapp_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
                         logs_modified = True
                         updated_statuses += 1
 
+                    # Also update outgoing message status inside WhatsApp chat threads
+                    if wamid:
+                        target_chats = [chats_store[recipient_id]] if (recipient_id and recipient_id in chats_store) else list(chats_store.values())
+                        for ch in target_chats:
+                            if not isinstance(ch, dict):
+                                continue
+                            for cm in (ch.get("messages") or []):
+                                if isinstance(cm, dict) and str(cm.get("id") or "").strip() == wamid:
+                                    cur_st = str(cm.get("status") or "").lower()
+                                    if new_status == "failed" or status_rank.get(new_status, 0) >= status_rank.get(cur_st, 0):
+                                        cm["status"] = new_status
+                                    cm["detail"] = detail_text
+                                    chats_modified = True
+
             # 2. Incoming client messages (opens 24-hour conversation window)
             messages = value.get("messages") or []
             if isinstance(messages, list):
@@ -4887,24 +5289,53 @@ def process_whatsapp_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
                     if not isinstance(msg, dict):
                         continue
                     from_phone = normalize_whatsapp_phone(msg.get("from") or "")
-                    msg_id = str(msg.get("id") or "")
-                    msg_type = str(msg.get("type") or "unknown")
-                    msg_body = ""
-                    if msg_type == "text" and isinstance(msg.get("text"), dict):
-                        msg_body = str(msg["text"].get("body") or "")
-                    elif msg_type == "button" and isinstance(msg.get("button"), dict):
-                        msg_body = str(msg["button"].get("text") or "")
+                    if not from_phone:
+                        continue
+                    msg_id = str(msg.get("id") or "").strip()
+                    msg_type = str(msg.get("type") or "unknown").strip().lower()
+                    msg_body = _extract_whatsapp_incoming_text(msg)
+                    msg_ts_raw = msg.get("timestamp")
+                    msg_ts_epoch = now_ts
+                    msg_ts_str = now_str
+                    if msg_ts_raw:
+                        try:
+                            msg_ts_epoch = int(msg_ts_raw)
+                            msg_ts_str = datetime.fromtimestamp(msg_ts_epoch).strftime("%Y-%m-%d %H:%M:%S")
+                        except Exception:
+                            msg_ts_epoch = now_ts
+                            msg_ts_str = now_str
+
+                    p_name = contact_profiles.get(from_phone, "")
+                    _append_message_to_chat_store(
+                        chats_store,
+                        phone=from_phone,
+                        direction="in",
+                        text=msg_body,
+                        msg_type=msg_type,
+                        wamid=msg_id,
+                        timestamp_str=msg_ts_str,
+                        ts_epoch=msg_ts_epoch,
+                        status="received",
+                        profile_name=p_name,
+                        increment_unread=True,
+                    )
+                    chats_modified = True
+
                     incoming_records.append({
                         "wamid": msg_id,
                         "from": from_phone,
+                        "profile_name": p_name,
                         "type": msg_type,
                         "body": msg_body,
-                        "received_at": now_str,
+                        "received_at": msg_ts_str,
                     })
                     received_messages += 1
 
     if logs_modified:
         save_setting("whatsapp_logs_json", json.dumps(logs[:250], ensure_ascii=False))
+
+    if chats_modified:
+        save_whatsapp_chats_store(chats_store)
 
     if incoming_records:
         try:
