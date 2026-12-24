@@ -2266,6 +2266,10 @@ function renderRevenueChart(monthlyData, totalRev, totalCost, netProfit) {
   if (!container) return;
 
   const canViewRev = hasUserPerm('can_view_revenue');
+  const count = Array.isArray(monthlyData) ? monthlyData.length : 0;
+  const isDense = count > 6;
+  container.className = `flex-1 min-h-[230px] w-full min-w-0 overflow-x-auto flex items-end ${isDense ? 'gap-1.5 sm:gap-2 px-1' : 'gap-4 px-3'} pt-8 pb-2 border-b border-slate-100`;
+
   let barsHtml = '';
   if (!monthlyData || monthlyData.length === 0) {
     const maxVal = Math.max(totalRev, 1);
@@ -2274,16 +2278,16 @@ function renderRevenueChart(monthlyData, totalRev, totalCost, netProfit) {
     const profitHeight = Math.max(Math.round((netProfit / maxVal) * 160), 4);
 
     barsHtml = `
-      <div class="flex-1 flex flex-col items-center justify-end h-full">
+      <div class="flex-1 min-w-0 flex flex-col items-center justify-end h-full">
         <div class="w-full flex items-end justify-center gap-3 h-44">
           <div class="w-12 bg-blue-600 rounded-t-md hover:bg-blue-500 transition-all cursor-pointer relative group" style="height: ${revHeight}px">
-            ${canViewRev ? `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">${formatMoney(totalRev)}</span>` : `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-sans bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">Выручка</span>`}
+            ${canViewRev ? `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-20 pointer-events-none">${formatMoney(totalRev)}</span>` : `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-sans bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-20 pointer-events-none">Выручка</span>`}
           </div>
           <div class="w-12 bg-amber-500 rounded-t-md hover:bg-amber-400 transition-all cursor-pointer relative group" style="height: ${costHeight}px">
-            ${canViewRev ? `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">${formatMoney(totalCost)}</span>` : `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-sans bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">Себестоимость</span>`}
+            ${canViewRev ? `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-20 pointer-events-none">${formatMoney(totalCost)}</span>` : `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-sans bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-20 pointer-events-none">Себестоимость</span>`}
           </div>
           <div class="w-12 bg-emerald-500 rounded-t-md hover:bg-emerald-400 transition-all cursor-pointer relative group" style="height: ${profitHeight}px">
-            ${canViewRev ? `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">${formatMoney(netProfit)}</span>` : `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-sans bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">Прибыль</span>`}
+            ${canViewRev ? `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-20 pointer-events-none">${formatMoney(netProfit)}</span>` : `<span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-sans bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-20 pointer-events-none">Прибыль</span>`}
           </div>
         </div>
         <div class="text-xs text-slate-500 font-semibold mt-2">Текущий финансовый период</div>
@@ -2291,26 +2295,34 @@ function renderRevenueChart(monthlyData, totalRev, totalCost, netProfit) {
     `;
   } else {
     const maxVal = Math.max(...monthlyData.map(m => m.revenue), 1);
-    barsHtml = monthlyData.map(m => {
+    const colMinWidth = isDense ? 'min-w-[36px]' : 'min-w-[60px]';
+    const barClass = isDense ? 'flex-1 max-w-[14px] min-w-[7px]' : 'w-7';
+    const barGap = isDense ? 'gap-0.5' : 'gap-1.5';
+    const labelClass = isDense ? 'text-[10px]' : 'text-[11px]';
+
+    barsHtml = monthlyData.map((m, idx) => {
       const revHeight = m.revenue > 0 ? Math.max(Math.round((m.revenue / maxVal) * 150), 6) : 3;
       const costHeight = m.cost > 0 ? Math.max(Math.round((m.cost / maxVal) * 150), 4) : 3;
       const profitVal = Math.max(m.revenue - m.cost, 0);
       const profitHeight = profitVal > 0 ? Math.max(Math.round((profitVal / maxVal) * 150), 4) : 3;
       const dealsCount = m.deals_count || 0;
+      const tipPos = idx === 0
+        ? 'left-0'
+        : (idx === count - 1 ? 'right-0' : 'left-1/2 -translate-x-1/2');
       return `
-        <div class="flex-1 flex flex-col items-center justify-end h-full">
-          <div class="w-full flex items-end justify-center gap-1.5 h-44">
-            <div class="w-7 bg-blue-600 rounded-t hover:bg-blue-500 transition-all cursor-pointer relative group" style="height: ${revHeight}px">
-              <span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">${canViewRev ? formatMoney(m.revenue) : `Нарядов: ${dealsCount}`}</span>
+        <div class="flex-1 ${colMinWidth} flex flex-col items-center justify-end h-full">
+          <div class="w-full flex items-end justify-center ${barGap} h-44">
+            <div class="${barClass} bg-blue-600 rounded-t hover:bg-blue-500 transition-all cursor-pointer relative group" style="height: ${revHeight}px">
+              <span class="absolute -top-7 ${tipPos} text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-20 pointer-events-none">${canViewRev ? formatMoney(m.revenue) : `Нарядов: ${dealsCount}`}</span>
             </div>
-            <div class="w-7 bg-amber-500 rounded-t hover:bg-amber-400 transition-all cursor-pointer relative group" style="height: ${costHeight}px">
-              <span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">${canViewRev ? formatMoney(m.cost) : 'Себестоимость'}</span>
+            <div class="${barClass} bg-amber-500 rounded-t hover:bg-amber-400 transition-all cursor-pointer relative group" style="height: ${costHeight}px">
+              <span class="absolute -top-7 ${tipPos} text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-20 pointer-events-none">${canViewRev ? formatMoney(m.cost) : 'Себестоимость'}</span>
             </div>
-            <div class="w-7 bg-emerald-500 rounded-t hover:bg-emerald-400 transition-all cursor-pointer relative group" style="height: ${profitHeight}px">
-              <span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">${canViewRev ? formatMoney(m.revenue - m.cost) : 'Прибыль'}</span>
+            <div class="${barClass} bg-emerald-500 rounded-t hover:bg-emerald-400 transition-all cursor-pointer relative group" style="height: ${profitHeight}px">
+              <span class="absolute -top-7 ${tipPos} text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-20 pointer-events-none">${canViewRev ? formatMoney(m.revenue - m.cost) : 'Прибыль'}</span>
             </div>
           </div>
-          <div class="text-[11px] text-slate-500 font-mono mt-2">${m.month}</div>
+          <div class="${labelClass} text-slate-500 font-mono mt-2 whitespace-nowrap">${m.month}</div>
         </div>
       `;
     }).join('');
@@ -2324,15 +2336,19 @@ function renderSalesRevenueChart(salesMonthlyData, salesTotalRev, salesCompleted
   if (!container) return;
 
   const canViewRev = hasUserPerm('can_view_revenue');
+  const count = Array.isArray(salesMonthlyData) ? salesMonthlyData.length : 0;
+  const isDense = count > 6;
+  container.className = `flex-1 min-h-[230px] w-full min-w-0 overflow-x-auto flex items-end ${isDense ? 'gap-1.5 sm:gap-2 px-1' : 'gap-4 px-3'} pt-8 pb-2 border-b border-slate-100`;
+
   let barsHtml = '';
   if (!salesMonthlyData || salesMonthlyData.length === 0) {
     const maxVal = Math.max(salesTotalRev || 0, 1);
     const revHeight = (salesTotalRev || 0) > 0 ? Math.max(Math.round(((salesTotalRev || 0) / maxVal) * 150), 10) : 6;
     barsHtml = `
-      <div class="flex-1 flex flex-col items-center justify-end h-full">
+      <div class="flex-1 min-w-0 flex flex-col items-center justify-end h-full">
         <div class="w-full flex items-end justify-center gap-3 h-44">
           <div class="w-14 bg-indigo-600 rounded-t-md hover:bg-indigo-500 transition-all cursor-pointer relative group" style="height: ${revHeight}px">
-            <span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">${canViewRev ? formatMoney(salesTotalRev || 0) : `Сделок: ${salesCompletedCount || 0}`}</span>
+            <span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-20 pointer-events-none">${canViewRev ? formatMoney(salesTotalRev || 0) : `Сделок: ${salesCompletedCount || 0}`}</span>
           </div>
         </div>
         <div class="text-xs text-slate-500 font-semibold mt-2">Текущий период</div>
@@ -2340,7 +2356,11 @@ function renderSalesRevenueChart(salesMonthlyData, salesTotalRev, salesCompleted
     `;
   } else {
     const maxVal = Math.max(...salesMonthlyData.map(m => Math.max(m.revenue || 0, (m.deals_count || 0) * 1000)), 1);
-    barsHtml = salesMonthlyData.map(m => {
+    const colMinWidth = isDense ? 'min-w-[34px]' : 'min-w-[54px]';
+    const barClass = isDense ? 'w-full max-w-[26px] min-w-[12px]' : 'w-10';
+    const labelClass = isDense ? 'text-[10px]' : 'text-[11px]';
+
+    barsHtml = salesMonthlyData.map((m, idx) => {
       const metricVal = (m.revenue || 0) > 0 ? m.revenue : ((m.deals_count || 0) * 1000);
       const revHeight = metricVal > 0 ? Math.max(Math.round((metricVal / maxVal) * 150), 8) : 3;
       const dealsCount = m.deals_count || 0;
@@ -2348,14 +2368,17 @@ function renderSalesRevenueChart(salesMonthlyData, salesTotalRev, salesCompleted
       const tooltipText = canViewRev
         ? `${formatMultiCurrencyBreakdown(m.by_currency)} (${dealsCount} сд.)`
         : `Сделок: ${dealsCount} • ${unitsSold} ед.`;
+      const tipPos = idx === 0
+        ? 'left-0'
+        : (idx === count - 1 ? 'right-0' : 'left-1/2 -translate-x-1/2');
       return `
-        <div class="flex-1 flex flex-col items-center justify-end h-full">
-          <div class="w-full flex items-end justify-center gap-1.5 h-44">
-            <div class="w-10 bg-indigo-600 rounded-t hover:bg-indigo-500 transition-all cursor-pointer relative group" style="height: ${revHeight}px">
-              <span class="absolute -top-7 left-1/2 -translate-x-1/2 text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">${tooltipText}</span>
+        <div class="flex-1 ${colMinWidth} flex flex-col items-center justify-end h-full">
+          <div class="w-full flex items-end justify-center gap-1 h-44">
+            <div class="${barClass} bg-indigo-600 rounded-t hover:bg-indigo-500 transition-all cursor-pointer relative group" style="height: ${revHeight}px">
+              <span class="absolute -top-7 ${tipPos} text-[10px] font-mono bg-slate-800 text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-20 pointer-events-none">${tooltipText}</span>
             </div>
           </div>
-          <div class="text-[11px] text-slate-500 font-mono mt-2">${m.month}</div>
+          <div class="${labelClass} text-slate-500 font-mono mt-2 whitespace-nowrap">${m.month}</div>
         </div>
       `;
     }).join('');
