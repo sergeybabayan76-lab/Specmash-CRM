@@ -360,8 +360,10 @@ function handleIncomingRealtimeMessage(msg) {
     }
     if (state.currentTab === 'marketing') {
       if (typeof loadWhatsAppChats === 'function') loadWhatsAppChats(true);
-      if (typeof loadWhatsAppLogs === 'function') loadWhatsAppLogs();
-      if (typeof loadWhatsAppWebhookLogs === 'function') loadWhatsAppWebhookLogs();
+      if (state.currentUser?.role === 'admin') {
+        if (typeof loadWhatsAppLogs === 'function') loadWhatsAppLogs();
+        if (typeof loadWhatsAppWebhookLogs === 'function') loadWhatsAppWebhookLogs();
+      }
     }
   } else if (msg.type === 'user_unblocked') {
     if (state.currentTab === 'users') {
@@ -1305,6 +1307,18 @@ function applyUserPermissions() {
   setVis('dash-charts-row', true);
   setVis('dash-sales-charts-row', true);
   setVis('dash-mechanics-revenue-section', true);
+
+  // 4. MARKETING TAB VISIBILITY (Only Admins see API settings, broadcast & logs; others see only Incoming WhatsApp Chats)
+  setVis('wa-admin-setup-and-broadcast', isAdmin);
+  setVis('wa-admin-logs-section', isAdmin);
+  setVis('wa-admin-webhook-logs-section', isAdmin);
+  setVis('wa-connection-pill', isAdmin);
+  const mktSub = document.getElementById('wa-marketing-subtitle');
+  if (mktSub) {
+    mktSub.textContent = isAdmin
+      ? 'Автоматическая рассылка сервисных напоминаний, спецпредложений и статусов ремонта клиентам'
+      : 'Входящие чаты WhatsApp — просмотр обращений и ответы клиентам из браузера';
+  }
 
   // Body classes for CSS permission hiding
   document.body.classList.toggle('hide-revenue-analytics', !canViewRev);
@@ -9522,8 +9536,11 @@ async function saveUserPermissions(event) {
 
 // --- 4. Marketing & WhatsApp Cloud API (v25.0 Templates & Meta Webhooks) ---
 async function loadWhatsAppConfig() {
+  if (state.currentUser?.role !== 'admin') return;
   try {
-    const res = await fetch('/api/marketing/whatsapp/config');
+    const res = await fetch('/api/marketing/whatsapp/config', {
+      headers: { 'X-User-Role': state.currentUser?.role || '' }
+    });
     if (!res.ok) return;
     const cfg = await res.json();
     const phoneInput = document.getElementById('wa-phone-number-id');
@@ -9731,10 +9748,13 @@ async function checkWhatsAppSubscribedApps() {
 }
 
 async function loadWhatsAppWebhookLogs() {
+  if (state.currentUser?.role !== 'admin') return;
   const box = document.getElementById('wa-webhook-logs-list');
   if (!box) return;
   try {
-    const res = await fetch('/api/marketing/whatsapp/webhook-logs');
+    const res = await fetch('/api/marketing/whatsapp/webhook-logs', {
+      headers: { 'X-User-Role': state.currentUser?.role || '' }
+    });
     if (!res.ok) return;
     const items = await res.json();
     if (!Array.isArray(items) || items.length === 0) {
@@ -10120,10 +10140,13 @@ function renderWhatsAppStatusBadge(status) {
 }
 
 async function loadWhatsAppLogs() {
+  if (state.currentUser?.role !== 'admin') return;
   const tbody = document.getElementById('wa-logs-table-body');
   if (!tbody) return;
   try {
-    const res = await fetch('/api/marketing/whatsapp/logs');
+    const res = await fetch('/api/marketing/whatsapp/logs', {
+      headers: { 'X-User-Role': state.currentUser?.role || '' }
+    });
     if (!res.ok) return;
     const logs = await res.json();
     if (!logs || logs.length === 0) {
@@ -10493,7 +10516,7 @@ async function sendWhatsAppChatReply(e) {
       showToast('Ответ сохранён (тестовый режим симуляции)', 'info');
     }
     await loadWhatsAppChats(true);
-    await loadWhatsAppLogs();
+    if (state.currentUser?.role === 'admin') await loadWhatsAppLogs();
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
@@ -10534,7 +10557,7 @@ async function sendWhatsAppChatTemplateQuick() {
     }
     showToast(`Шаблон «${tplName}» (${tplLang}) отправлен клиенту (+${_waActiveChatPhone})`, 'info');
     await loadWhatsAppChats(true);
-    await loadWhatsAppLogs();
+    if (state.currentUser?.role === 'admin') await loadWhatsAppLogs();
   } catch (err) {
     showToast(err.message, 'error');
     await loadWhatsAppChats(true);

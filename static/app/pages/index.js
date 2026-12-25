@@ -10,10 +10,13 @@
     users: () => window.loadUsers(),
     settings: () => window.loadAdminSettings(),
     marketing: () => {
-      window.loadWhatsAppConfig();
+      const isAdmin = window.state && window.state.currentUser && window.state.currentUser.role === 'admin';
       if (typeof window.loadWhatsAppChats === 'function') window.loadWhatsAppChats();
-      window.loadWhatsAppLogs();
-      if (typeof window.loadWhatsAppWebhookLogs === 'function') window.loadWhatsAppWebhookLogs();
+      if (isAdmin) {
+        window.loadWhatsAppConfig();
+        window.loadWhatsAppLogs();
+        if (typeof window.loadWhatsAppWebhookLogs === 'function') window.loadWhatsAppWebhookLogs();
+      }
     }
   };
 

@@ -1552,7 +1552,13 @@ def save_user_permissions_endpoint(
     return database.save_user_permissions(user_id, req.permissions)
 
 @app.get("/api/marketing/whatsapp/config")
-def get_whatsapp_config_endpoint():
+def get_whatsapp_config_endpoint(
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+    role: Optional[str] = None,
+):
+    effective_role = check_effective_role(x_user_role, role)
+    if effective_role and effective_role != "admin":
+        raise HTTPException(status_code=403, detail="Настройки WhatsApp API доступны только Администратору")
     s = database.get_settings()
     token = s.get("whatsapp_access_token") or ""
     masked_token = (token[:6] + "..." + token[-4:]) if len(token) > 12 else token
@@ -1617,10 +1623,19 @@ def get_whatsapp_subscribed_apps_endpoint(
     x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
     role: Optional[str] = None,
 ):
+    effective_role = check_effective_role(x_user_role, role)
+    if effective_role and effective_role != "admin":
+        raise HTTPException(status_code=403, detail="Проверка подписки WABA доступна только Администратору")
     return database.get_whatsapp_subscribed_apps(waba_id=(waba_id or "").strip() or None)
 
 @app.get("/api/marketing/whatsapp/webhook-logs")
-def get_whatsapp_webhook_logs_endpoint():
+def get_whatsapp_webhook_logs_endpoint(
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+    role: Optional[str] = None,
+):
+    effective_role = check_effective_role(x_user_role, role)
+    if effective_role and effective_role != "admin":
+        raise HTTPException(status_code=403, detail="Лог Webhook доступен только Администратору")
     return database.get_whatsapp_webhook_logs()
 
 def _personalize_wa_text(raw: str, client_name: str, company: str) -> str:
@@ -1656,6 +1671,9 @@ def send_whatsapp_broadcast(
     x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
     role: Optional[str] = None
 ):
+    effective_role = check_effective_role(x_user_role, role)
+    if effective_role and effective_role != "admin":
+        raise HTTPException(status_code=403, detail="Массовая рассылка WhatsApp доступна только Администратору")
     eff_type = str(req.message_type or "").strip().lower()
     if eff_type not in ("template", "text"):
         eff_type = "template" if (req.template_name or "").strip() else "text"
@@ -1741,7 +1759,13 @@ def send_whatsapp_broadcast(
     }
 
 @app.get("/api/marketing/whatsapp/logs")
-def get_whatsapp_logs_endpoint():
+def get_whatsapp_logs_endpoint(
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+    role: Optional[str] = None,
+):
+    effective_role = check_effective_role(x_user_role, role)
+    if effective_role and effective_role != "admin":
+        raise HTTPException(status_code=403, detail="Журнал рассылок доступен только Администратору")
     return database.get_whatsapp_logs()
 
 @app.get("/api/marketing/whatsapp/chats")
