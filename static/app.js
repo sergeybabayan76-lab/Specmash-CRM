@@ -10497,10 +10497,63 @@ async function openWhatsAppChat(phone, isBackgroundRefresh = false) {
   }
 }
 
+function renderWaChatMediaHtml(m) {
+  const rawUrl = String(m?.media_url || '').trim();
+  if (!rawUrl || (!rawUrl.startsWith('/static/uploads/') && !/^https?:\/\//i.test(rawUrl))) {
+    return '';
+  }
+  const safeUrl = escapeHtml(rawUrl);
+  const mtype = String(m?.type || '').toLowerCase();
+  const fname = String(m?.media_filename || '').trim() || rawUrl.split('/').pop() || 'file';
+
+  if (mtype === 'audio' || mtype === 'voice') {
+    return `
+      <div class="my-1.5 space-y-1">
+        <audio controls preload="metadata" src="${safeUrl}" class="w-60 sm:w-64 max-w-full h-10"></audio>
+        <div class="text-[10px] text-slate-500 flex items-center justify-between gap-2">
+          <span>🎤 Голосовое сообщение</span>
+          <a href="${safeUrl}" download="${escapeHtml(fname)}" class="text-blue-600 hover:underline font-medium">Скачать</a>
+        </div>
+      </div>
+    `;
+  }
+  if (mtype === 'image' || mtype === 'sticker') {
+    return `
+      <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="block my-1.5 overflow-hidden rounded-lg border border-slate-200/80 bg-slate-50">
+        <img src="${safeUrl}" alt="${escapeHtml(fname)}" loading="lazy" class="max-w-full max-h-64 object-contain rounded-lg">
+      </a>
+    `;
+  }
+  if (mtype === 'video') {
+    return `
+      <div class="my-1.5">
+        <video controls preload="metadata" src="${safeUrl}" class="max-w-full max-h-64 rounded-lg bg-black"></video>
+      </div>
+    `;
+  }
+  if (mtype === 'document') {
+    return `
+      <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" download="${escapeHtml(fname)}" class="my-1.5 flex items-center gap-2 px-2.5 py-2 rounded-lg bg-slate-100/90 hover:bg-slate-200/80 border border-slate-200 text-slate-800 transition-colors">
+        <span class="text-base leading-none shrink-0">📄</span>
+        <span class="font-semibold truncate flex-1">${escapeHtml(fname)}</span>
+        <span class="text-[10px] text-blue-600 font-semibold shrink-0">Скачать</span>
+      </a>
+    `;
+  }
+  return `
+    <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="my-1 inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline font-medium">
+      <span>📎 ${escapeHtml(fname)}</span>
+    </a>
+  `;
+}
+
+let _waRenderedMessagesSignature = '';
+
 function renderWhatsAppChatMessages(messages) {
   const box = document.getElementById('wa-chat-messages');
   if (!box) return;
   if (!Array.isArray(messages) || messages.length === 0) {
+    _waRenderedMessagesSignature = `${_waActiveChatPhone}:0`;
     box.innerHTML = `
       <div class="h-full flex flex-col items-center justify-center text-center text-slate-500 space-y-1.5 px-4">
         <div class="text-xs font-semibold text-slate-700">История переписки с +${escapeHtml(_waActiveChatPhone)} пока пуста</div>
@@ -10509,6 +10562,18 @@ function renderWhatsAppChatMessages(messages) {
     `;
     return;
   }
+
+  // Avoid interrupting an actively playing audio/video element when nothing changed
+  const sig = `${_waActiveChatPhone}:${messages.length}:${messages.map(m => `${m.id || ''}:${m.status || ''}:${m.media_url || ''}`).join('|')}`;
+  if (sig === _waRenderedMessagesSignature) {
+    return;
+  }
+  const hasPlayingMedia = Array.from(box.querySelectorAll('audio, video')).some(el => !el.paused && !el.ended);
+  if (hasPlayingMedia && box.dataset.chatPhone === _waActiveChatPhone) {
+    return;
+  }
+  _waRenderedMessagesSignature = sig;
+  box.dataset.chatPhone = _waActiveChatPhone;
 
   const wasNearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 80;
   box.innerHTML = messages.map(m => {
@@ -10523,9 +10588,24 @@ function renderWhatsAppChatMessages(messages) {
     const tplPill = m.type === 'template' && m.template
       ? `<div class="inline-block mb-1 px-1.5 py-0.5 rounded bg-emerald-100/80 text-emerald-800 font-mono text-[9px] font-semibold">Шаблон: ${escapeHtml(m.template)}${m.template_language ? ' (' + escapeHtml(m.template_language) + ')' : ''}</div>`
       : '';
+    const mediaHtml = renderWaChatMediaHtml(m);
+    let bodyText = String(m.text || '');
+    if (mediaHtml) {
+      const mtype = String(m.type || '').toLowerCase();
+      if (mtype === 'audio' || mtype === 'voice') {
+        bodyText = '';
+      } else if (mtype === 'image' || mtype === 'video' || mtype === 'document' || mtype === 'sticker') {
+        bodyText = String(m.media_caption || '').trim();
+      }
+    }
+    const textBlock = bodyText
+      ? `<div class="whitespace-pre-wrap break-words">${escapeHtml(bodyText)}</div>`
+      : '';
     const errorLine = m.status === 'failed' && m.detail
       ? `<div class="mt-1 text-[10px] text-rose-700 bg-rose-50 border border-rose-200 rounded px-1.5 py-0.5 font-mono break-all">${escapeHtml(m.detail)}</div>`
-      : '';
+      : (!mediaHtml && m.detail && ['audio', 'voice', 'image', 'document', 'video'].includes(String(m.type || '').toLowerCase())
+          ? `<div class="mt-1 text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 font-mono break-all">Медиа не загружено: ${escapeHtml(m.detail)}</div>`
+          : '');
     const timeShort = formatWaChatTimeShort(m.timestamp);
     const statusHtml = renderWaChatBubbleStatus(m);
 
@@ -10534,7 +10614,8 @@ function renderWhatsAppChatMessages(messages) {
         <div class="max-w-[82%] sm:max-w-[75%] px-3 py-2 shadow-2xs text-xs leading-relaxed ${bubbleCls}">
           ${senderLine}
           ${tplPill}
-          <div class="whitespace-pre-wrap break-words">${escapeHtml(m.text || '')}</div>
+          ${mediaHtml}
+          ${textBlock}
           ${errorLine}
           <div class="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-slate-400 font-mono">
             <span>${escapeHtml(timeShort)}</span>

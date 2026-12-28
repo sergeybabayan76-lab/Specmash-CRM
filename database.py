@@ -4971,6 +4971,117 @@ def _extract_whatsapp_incoming_text(msg: Dict[str, Any]) -> str:
         return "👤 Отправлен контакт"
     return f"[{msg_type}]"
 
+WA_MIME_TO_EXT = {
+    "audio/ogg": ".ogg",
+    "audio/opus": ".ogg",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/aac": ".aac",
+    "audio/m4a": ".m4a",
+    "audio/amr": ".amr",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/webm": ".webm",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "video/mp4": ".mp4",
+    "video/3gpp": ".3gp",
+    "video/webm": ".webm",
+    "application/pdf": ".pdf",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-powerpoint": ".ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "text/plain": ".txt",
+    "text/csv": ".csv",
+    "application/zip": ".zip",
+}
+
+def _resolve_wa_media_ext(media_type: str, mime_type: str = "", original_filename: str = "") -> str:
+    if original_filename:
+        _, ext = os.path.splitext(os.path.basename(original_filename))
+        ext = ext.lower().strip()
+        if re.fullmatch(r"\.[a-z0-9]{1,8}", ext):
+            return ext
+    base_mime = str(mime_type or "").split(";")[0].strip().lower()
+    if base_mime in WA_MIME_TO_EXT:
+        return WA_MIME_TO_EXT[base_mime]
+    mtype = str(media_type or "").strip().lower()
+    if mtype in ("audio", "voice"):
+        return ".ogg"
+    if mtype == "image":
+        return ".jpg"
+    if mtype == "sticker":
+        return ".webp"
+    if mtype == "video":
+        return ".mp4"
+    return ".bin"
+
+def download_whatsapp_media(
+    media_id: str,
+    media_type: str = "audio",
+    mime_type: str = "",
+    original_filename: str = "",
+) -> Dict[str, Any]:
+    """Fetch temporary download URL from Meta Graph API v25.0 and save file into static/uploads/."""
+    clean_id = str(media_id or "").strip()
+    if not clean_id:
+        return {"success": False, "error": "Пустой media_id"}
+
+    settings = get_settings()
+    token = (settings.get("whatsapp_access_token") or "").strip()
+    if not token or token == "EAAGdummyTokenTest":
+        return {"success": False, "error": "Нет Permanent Access Token для скачивания медиа"}
+
+    meta_url = f"https://graph.facebook.com/{WHATSAPP_GRAPH_API_VERSION}/{clean_id}"
+    headers = {"Authorization": "Bearer " + token}
+    try:
+        with httpx.Client(timeout=30.0, follow_redirects=True) as http_client:
+            info_resp = http_client.get(meta_url, headers=headers)
+            if info_resp.status_code != 200:
+                return {"success": False, "error": f"Meta media lookup HTTP {info_resp.status_code}: {info_resp.text[:300]}"}
+            info_json = _parse_json_safe(info_resp)
+            file_url = str((info_json or {}).get("url") or "").strip() if isinstance(info_json, dict) else ""
+            resolved_mime = str((info_json or {}).get("mime_type") or mime_type or "").strip() if isinstance(info_json, dict) else str(mime_type or "")
+            if not file_url:
+                return {"success": False, "error": "Meta не вернула url для media_id"}
+
+            bin_resp = http_client.get(file_url, headers=headers)
+            if bin_resp.status_code != 200 or not bin_resp.content:
+                return {"success": False, "error": f"Meta media download HTTP {bin_resp.status_code}"}
+            content = bin_resp.content
+            if len(content) > 25 * 1024 * 1024:
+                return {"success": False, "error": "Файл превышает лимит 25 МБ"}
+
+        uploads_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "uploads")
+        os.makedirs(uploads_dir, exist_ok=True)
+
+        ext = _resolve_wa_media_ext(media_type, resolved_mime, original_filename)
+        safe_type = re.sub(r"[^a-z0-9_]", "", str(media_type or "media").lower()) or "media"
+        safe_id_tail = re.sub(r"[^a-zA-Z0-9_-]", "", clean_id)[-12:] or "file"
+        stored_fname = f"wa_{safe_type}_{int(time.time())}_{safe_id_tail}{ext}"
+        save_path = os.path.join(uploads_dir, stored_fname)
+        with open(save_path, "wb") as f:
+            f.write(content)
+
+        return {
+            "success": True,
+            "media_id": clean_id,
+            "media_url": f"/static/uploads/{stored_fname}",
+            "stored_filename": stored_fname,
+            "filename": str(original_filename or stored_fname),
+            "mime_type": resolved_mime,
+            "size": len(content),
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
 def _append_message_to_chat_store(
     store: Dict[str, Any],
     phone: str,
@@ -4987,6 +5098,11 @@ def _append_message_to_chat_store(
     template_language: Optional[str] = None,
     detail: str = "",
     increment_unread: bool = False,
+    media_url: str = "",
+    media_id: str = "",
+    media_mime: str = "",
+    media_filename: str = "",
+    media_caption: str = "",
 ) -> Dict[str, Any]:
     clean_phone = normalize_whatsapp_phone(phone)
     if not clean_phone:
@@ -5022,6 +5138,12 @@ def _append_message_to_chat_store(
     if clean_wamid:
         for existing in msgs:
             if isinstance(existing, dict) and str(existing.get("id") or "").strip() == clean_wamid:
+                if media_url and not existing.get("media_url"):
+                    existing["media_url"] = media_url
+                    existing["media_id"] = media_id
+                    existing["media_mime"] = media_mime
+                    existing["media_filename"] = media_filename
+                    existing["media_caption"] = media_caption
                 return existing
 
     entry = {
@@ -5036,6 +5158,11 @@ def _append_message_to_chat_store(
         "ts": now_epoch,
         "sender_name": str(sender_name or ""),
         "detail": str(detail or ""),
+        "media_url": str(media_url or ""),
+        "media_id": str(media_id or ""),
+        "media_mime": str(media_mime or ""),
+        "media_filename": str(media_filename or ""),
+        "media_caption": str(media_caption or ""),
     }
     msgs.append(entry)
     if len(msgs) > 100:
@@ -5422,6 +5549,43 @@ def process_whatsapp_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
                             msg_ts_epoch = now_ts
                             msg_ts_str = now_str
 
+                    # Download incoming media (audio/voice, image, document, video, sticker) via Graph API v25.0
+                    media_url = ""
+                    media_id = ""
+                    media_mime = ""
+                    media_filename = ""
+                    media_caption = ""
+                    media_detail = ""
+                    if msg_type in ("audio", "voice", "image", "document", "video", "sticker"):
+                        media_obj = msg.get(msg_type)
+                        if not isinstance(media_obj, dict) and msg_type == "voice":
+                            media_obj = msg.get("audio")
+                        if isinstance(media_obj, dict):
+                            media_id = str(media_obj.get("id") or "").strip()
+                            media_mime = str(media_obj.get("mime_type") or "").strip()
+                            media_filename = str(media_obj.get("filename") or "").strip()
+                            media_caption = str(media_obj.get("caption") or "").strip()
+                            already_has_media = False
+                            if msg_id and from_phone in chats_store and isinstance(chats_store[from_phone], dict):
+                                for ex_m in (chats_store[from_phone].get("messages") or []):
+                                    if isinstance(ex_m, dict) and str(ex_m.get("id") or "").strip() == msg_id and ex_m.get("media_url"):
+                                        already_has_media = True
+                                        media_url = str(ex_m.get("media_url") or "")
+                                        break
+                            if media_id and not already_has_media:
+                                dl = download_whatsapp_media(
+                                    media_id=media_id,
+                                    media_type=msg_type,
+                                    mime_type=media_mime,
+                                    original_filename=media_filename,
+                                )
+                                if dl.get("success"):
+                                    media_url = str(dl.get("media_url") or "")
+                                    media_mime = str(dl.get("mime_type") or media_mime)
+                                    media_filename = str(dl.get("filename") or media_filename)
+                                else:
+                                    media_detail = str(dl.get("error") or "")
+
                     p_name = contact_profiles.get(from_phone, "")
                     _append_message_to_chat_store(
                         chats_store,
@@ -5434,7 +5598,13 @@ def process_whatsapp_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
                         ts_epoch=msg_ts_epoch,
                         status="received",
                         profile_name=p_name,
+                        detail=media_detail,
                         increment_unread=True,
+                        media_url=media_url,
+                        media_id=media_id,
+                        media_mime=media_mime,
+                        media_filename=media_filename,
+                        media_caption=media_caption,
                     )
                     chats_modified = True
 
@@ -5444,6 +5614,10 @@ def process_whatsapp_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
                         "profile_name": p_name,
                         "type": msg_type,
                         "body": msg_body,
+                        "media_id": media_id,
+                        "media_url": media_url,
+                        "media_mime": media_mime,
+                        "media_filename": media_filename,
                         "received_at": msg_ts_str,
                     })
                     received_messages += 1
