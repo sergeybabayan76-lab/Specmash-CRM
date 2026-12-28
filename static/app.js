@@ -9808,11 +9808,13 @@ function getWhatsAppComposerPayload() {
       template_name: null,
       template_language: null,
       template_params: [],
+      header_image_url: null,
       message
     };
   }
   const template_name = (document.getElementById('wa-template-name')?.value || '').trim();
   const template_language = (document.getElementById('wa-template-lang')?.value || 'ru').trim() || 'ru';
+  const header_image_url = (document.getElementById('wa-template-header-image')?.value || '').trim() || null;
   const rawParams = (document.getElementById('wa-template-params')?.value || '');
   const template_params = rawParams
     .split(/\r?\n/)
@@ -9823,8 +9825,44 @@ function getWhatsAppComposerPayload() {
     template_name,
     template_language,
     template_params,
+    header_image_url,
     message: ''
   };
+}
+
+async function uploadWhatsAppHeaderImage(inputEl) {
+  const file = inputEl?.files?.[0];
+  if (!file) return;
+  const btn = document.getElementById('btn-wa-upload-header-image');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Загрузка...';
+  }
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch('/api/marketing/whatsapp/upload-header-image', {
+      method: 'POST',
+      headers: { 'X-User-Role': state.currentUser?.role || '' },
+      body: fd
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.url) {
+      throw new Error(data.detail || data.error || 'Не удалось загрузить изображение');
+    }
+    const urlInput = document.getElementById('wa-template-header-image');
+    if (urlInput) urlInput.value = data.url;
+    updateWaLivePreview();
+    showToast('Изображение загружено и подставлено в Header Image URL', 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (inputEl) inputEl.value = '';
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '📷 Загрузить';
+    }
+  }
 }
 
 function applyWaTemplate(presetKey, preserveCustomValues = false) {
@@ -9869,6 +9907,8 @@ function insertWaTag(tag) {
 
 function updateWaLivePreview() {
   const previewEl = document.getElementById('wa-live-preview-content');
+  const previewImgWrap = document.getElementById('wa-live-preview-image-wrap');
+  const previewImg = document.getElementById('wa-live-preview-image');
   const payloadEl = document.getElementById('wa-live-payload-preview');
   const modeBadge = document.getElementById('wa-preview-mode-badge');
   const testPhoneVal = document.getElementById('wa-test-phone')?.value || '';
@@ -9878,27 +9918,60 @@ function updateWaLivePreview() {
   if (composer.message_type === 'template') {
     const tplName = composer.template_name || '<имя_шаблона>';
     const tplLang = composer.template_language || 'ru';
+    const headerImg = (composer.header_image_url || '').trim();
     const sampleParams = composer.template_params.map(p =>
       p.replace(/\{Имя\}/g, 'Александр').replace(/\{Компания\}/g, 'ООО СпецТранс').replace(/\{СТО\}/g, 'СТО Спецмаш')
     );
+
+    if (previewImgWrap && previewImg) {
+      if (headerImg && /^https?:\/\//i.test(headerImg)) {
+        previewImg.src = headerImg;
+        previewImgWrap.classList.remove('hidden');
+      } else {
+        previewImg.src = '';
+        previewImgWrap.classList.add('hidden');
+      }
+    }
 
     if (modeBadge) {
       modeBadge.className = 'text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800';
       modeBadge.textContent = 'type: template';
     }
     if (previewEl) {
-      const paramLines = sampleParams.length
-        ? '\nПеременные:\n' + sampleParams.map((p, i) => `{{${i + 1}}} = ${p}`).join('\n')
-        : '\nБез переменных (блок components не отправляется)';
-      previewEl.textContent = `📋 Шаблон Meta: ${tplName}\n🌐 Язык: ${tplLang}${paramLines}`;
+      const extraParts = [];
+      if (headerImg) extraParts.push(`📷 Заголовок: ${headerImg}`);
+      if (sampleParams.length) {
+        extraParts.push('Переменные:\n' + sampleParams.map((p, i) => `{{${i + 1}}} = ${p}`).join('\n'));
+      }
+      if (extraParts.length === 0) {
+        extraParts.push('Без фото и переменных (блок components не отправляется)');
+      }
+      previewEl.textContent = `📋 Шаблон Meta: ${tplName}\n🌐 Язык: ${tplLang}\n${extraParts.join('\n')}`;
     }
     if (payloadEl) {
       const tplObj = { name: tplName, language: { code: tplLang } };
+      const components = [];
+      if (headerImg) {
+        components.push({
+          type: 'header',
+          parameters: [
+            {
+              type: 'image',
+              image: {
+                link: headerImg
+              }
+            }
+          ]
+        });
+      }
       if (sampleParams.length > 0) {
-        tplObj.components = [{
+        components.push({
           type: 'body',
           parameters: sampleParams.map(p => ({ type: 'text', text: p }))
-        }];
+        });
+      }
+      if (components.length > 0) {
+        tplObj.components = components;
       }
       payloadEl.textContent = JSON.stringify({
         messaging_product: 'whatsapp',
@@ -9908,6 +9981,10 @@ function updateWaLivePreview() {
       }, null, 2);
     }
   } else {
+    if (previewImgWrap && previewImg) {
+      previewImg.src = '';
+      previewImgWrap.classList.add('hidden');
+    }
     const raw = composer.message || 'Здравствуйте! Рады приветствовать вас в СТО Спецмаш.';
     const rendered = raw.replace(/\{Имя\}/g, 'Александр').replace(/\{Компания\}/g, 'ООО СпецТранс').replace(/\{СТО\}/g, 'СТО Спецмаш');
     if (modeBadge) {
@@ -9963,7 +10040,8 @@ async function sendWhatsAppTestMessage() {
         message_type: composer.message_type,
         template_name: composer.template_name,
         template_language: composer.template_language,
-        template_params: composer.template_params
+        template_params: composer.template_params,
+        header_image_url: composer.header_image_url
       })
     });
     const data = await res.json().catch(() => ({}));
@@ -10089,7 +10167,8 @@ async function sendWhatsAppBroadcast() {
         message_type: composer.message_type,
         template_name: composer.template_name,
         template_language: composer.template_language,
-        template_params: composer.template_params
+        template_params: composer.template_params,
+        header_image_url: composer.header_image_url
       })
     });
     const data = await res.json().catch(() => ({}));
@@ -10532,6 +10611,7 @@ async function sendWhatsAppChatTemplateQuick() {
   if (!_waActiveChatPhone) return;
   const tplName = (document.getElementById('wa-template-name')?.value || 'parts').trim() || 'parts';
   const tplLang = (document.getElementById('wa-template-lang')?.value || 'ru').trim() || 'ru';
+  const headerImg = (document.getElementById('wa-template-header-image')?.value || '').trim() || null;
   const rawParams = (document.getElementById('wa-template-params')?.value || '');
   const tplParams = rawParams.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
 
@@ -10548,7 +10628,8 @@ async function sendWhatsAppChatTemplateQuick() {
         sender_name: state.currentUser?.full_name || state.currentUser?.username || '',
         template_name: tplName,
         template_language: tplLang,
-        template_params: tplParams
+        template_params: tplParams,
+        header_image_url: headerImg
       })
     });
     const data = await res.json().catch(() => ({}));

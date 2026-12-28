@@ -4669,6 +4669,7 @@ def send_whatsapp_message(
     template_language: str = "ru",
     template_params: Optional[List[str]] = None,
     message_type: Optional[str] = None,
+    header_image_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     settings = get_settings()
     phone_id = (settings.get("whatsapp_phone_number_id") or "").strip()
@@ -4677,6 +4678,7 @@ def send_whatsapp_message(
 
     tpl_name = str(template_name or "").strip()
     tpl_lang = str(template_language or "ru").strip() or "ru"
+    clean_header_img = str(header_image_url or "").strip()
     eff_type = str(message_type or "").strip().lower()
     if eff_type not in ("template", "text"):
         eff_type = "template" if tpl_name else "text"
@@ -4689,11 +4691,15 @@ def send_whatsapp_message(
                 clean_params.append(s_val)
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    display_text = (
-        f"[Шаблон: {tpl_name} ({tpl_lang})]" + (f" Параметры: {', '.join(clean_params)}" if clean_params else "")
-        if eff_type == "template"
-        else str(message_text or "")
-    )
+    if eff_type == "template":
+        tpl_extras = []
+        if clean_header_img:
+            tpl_extras.append("📷 Фото")
+        if clean_params:
+            tpl_extras.append(f"Параметры: {', '.join(clean_params)}")
+        display_text = f"[Шаблон: {tpl_name} ({tpl_lang})]" + (f" {' • '.join(tpl_extras)}" if tpl_extras else "")
+    else:
+        display_text = str(message_text or "")
     log_entry: Dict[str, Any] = {
         "phone": str(to_phone or ""),
         "clean_phone": clean_phone,
@@ -4702,6 +4708,7 @@ def send_whatsapp_message(
         "template": tpl_name or None,
         "template_language": tpl_lang if eff_type == "template" else None,
         "template_params": clean_params if (eff_type == "template" and clean_params) else [],
+        "header_image_url": clean_header_img if (eff_type == "template" and clean_header_img) else None,
         "wamid": "",
         "wa_id": "",
         "sent_at": now_str,
@@ -4728,14 +4735,27 @@ def send_whatsapp_message(
             "name": tpl_name,
             "language": {"code": tpl_lang},
         }
-        # Only include components when template variables ({{1}}, {{2}}, ...) are actually provided
+        components: List[Dict[str, Any]] = []
+        if clean_header_img:
+            components.append({
+                "type": "header",
+                "parameters": [
+                    {
+                        "type": "image",
+                        "image": {
+                            "link": clean_header_img,
+                        },
+                    }
+                ],
+            })
         if clean_params:
-            template_obj["components"] = [
-                {
-                    "type": "body",
-                    "parameters": [{"type": "text", "text": p} for p in clean_params],
-                }
-            ]
+            components.append({
+                "type": "body",
+                "parameters": [{"type": "text", "text": p} for p in clean_params],
+            })
+        # Only include components when header image or body variables are provided
+        if components:
+            template_obj["components"] = components
 
         payload: Dict[str, Any] = {
             "messaging_product": "whatsapp",
@@ -5171,6 +5191,7 @@ def reply_whatsapp_chat(
     template_name: Optional[str] = None,
     template_language: str = "ru",
     template_params: Optional[List[str]] = None,
+    header_image_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     clean_phone = normalize_whatsapp_phone(phone)
     if not clean_phone or len(clean_phone) < 7:
@@ -5187,6 +5208,7 @@ def reply_whatsapp_chat(
         template_language=template_language or "ru",
         template_params=template_params if eff_type == "template" else None,
         message_type=eff_type,
+        header_image_url=header_image_url if eff_type == "template" else None,
     )
 
     log_entry = send_res.get("log") if isinstance(send_res.get("log"), dict) else {}

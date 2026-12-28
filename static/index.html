@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.8.0">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.8.1">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.8.0</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.8.1</span>
         </p>
       </div>
 
@@ -1468,6 +1468,18 @@
                   </div>
 
                   <div>
+                    <label class="block font-bold text-slate-700 uppercase text-[10px] mb-1">URL изображения заголовка (Header Image URL)</label>
+                    <div class="flex gap-1.5">
+                      <input type="url" id="wa-template-header-image" oninput="updateWaLivePreview()" placeholder="https://crm.specmash.am/static/uploads/...jpg" class="flex-1 min-w-0 border border-slate-300 bg-white rounded-lg p-2 outline-none focus:border-emerald-500 font-mono text-[11px]">
+                      <input type="file" id="wa-header-image-file" accept="image/jpeg,image/png,image/webp" class="hidden" onchange="uploadWhatsAppHeaderImage(this)">
+                      <button type="button" id="btn-wa-upload-header-image" onclick="document.getElementById('wa-header-image-file').click()" class="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-[10px] font-semibold whitespace-nowrap shrink-0" title="Загрузить картинку на сервер и подставить её URL">
+                        📷 Загрузить
+                      </button>
+                    </div>
+                    <p class="text-[10px] text-slate-500 mt-0.5">Необязательно — для шаблонов Meta с картинкой в заголовке (<code>header → image.link</code>).</p>
+                  </div>
+
+                  <div>
                     <label class="block font-bold text-slate-700 uppercase text-[10px] mb-1">Переменные шаблона {{1}}, {{2}} (необязательно)</label>
                     <textarea id="wa-template-params" rows="2" oninput="updateWaLivePreview()" placeholder="Оставьте пустым, если в шаблоне Meta нет переменных {{1}}.&#10;Если есть — вводите по одной переменной на строку." class="w-full border border-slate-300 bg-white rounded-lg p-2 outline-none focus:border-emerald-500 font-sans text-xs"></textarea>
                     <div class="flex flex-wrap items-center gap-1 mt-1 text-[10px] text-slate-500">
@@ -1477,7 +1489,7 @@
                       <button type="button" onclick="insertWaTag('{СТО}')" class="px-1.5 py-0.5 bg-white border border-slate-200 hover:bg-slate-100 rounded font-mono text-slate-700">{СТО}</button>
                     </div>
                     <p class="text-[10px] text-emerald-800 mt-1">
-                      Отправляется через <code>type: "template"</code>. Если поле переменных пустое — блок <code>components</code> не передаётся.
+                      Отправляется через <code>type: "template"</code>. Если фото и переменные не заданы — блок <code>components</code> не передаётся.
                     </p>
                   </div>
                 </div>
@@ -1521,7 +1533,10 @@
                     <span id="wa-preview-mode-badge" class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">type: template</span>
                   </div>
 
-                  <div class="wa-bubble-preview text-xs text-slate-800 space-y-1">
+                  <div class="wa-bubble-preview text-xs text-slate-800 space-y-1.5">
+                    <div id="wa-live-preview-image-wrap" class="hidden overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+                      <img id="wa-live-preview-image" src="" alt="Header preview" class="w-full max-h-36 object-cover" onerror="this.parentElement.classList.add('hidden')">
+                    </div>
                     <div id="wa-live-preview-content" class="whitespace-pre-wrap font-sans">Шаблон Meta: parts (ru)</div>
                     <div class="text-[10px] text-slate-400 text-right font-mono flex items-center justify-end gap-1">
                       <span>12:00</span>
@@ -3972,9 +3987,9 @@
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.8.0"></script>
+  <script src="/static/app/core/router.js?v=1.2.8.1"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
-  <script src="/static/app/pages/index.js?v=1.2.8.0"></script>
-  <script src="/static/app.js?v=1.2.8.0"></script>
+  <script src="/static/app/pages/index.js?v=1.2.8.1"></script>
+  <script src="/static/app.js?v=1.2.8.1"></script>
 </body>
 </html>

@@ -380,6 +380,7 @@ class WhatsAppSendRequest(BaseModel):
     template_name: Optional[str] = None
     template_language: Optional[str] = "ru"
     template_params: Optional[List[str]] = None
+    header_image_url: Optional[str] = None
 
 class WhatsAppBroadcastRequest(BaseModel):
     recipient_type: str = "all"
@@ -390,6 +391,7 @@ class WhatsAppBroadcastRequest(BaseModel):
     template_name: Optional[str] = None
     template_language: Optional[str] = "ru"
     template_params: Optional[List[str]] = None
+    header_image_url: Optional[str] = None
 
 class WhatsAppChatReplyRequest(BaseModel):
     message: Optional[str] = ""
@@ -398,6 +400,7 @@ class WhatsAppChatReplyRequest(BaseModel):
     template_name: Optional[str] = None
     template_language: Optional[str] = "ru"
     template_params: Optional[List[str]] = None
+    header_image_url: Optional[str] = None
 
 class WhatsAppSubscribeRequest(BaseModel):
     waba_id: Optional[str] = None
@@ -1646,6 +1649,39 @@ def _personalize_wa_text(raw: str, client_name: str, company: str) -> str:
         .replace("{СТО}", "СТО Спецмаш")
     )
 
+@app.post("/api/marketing/whatsapp/upload-header-image")
+async def upload_whatsapp_header_image(
+    request: Request,
+    file: UploadFile = File(...),
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+    role: Optional[str] = None,
+):
+    effective_role = check_effective_role(x_user_role, role)
+    if effective_role and effective_role != "admin":
+        raise HTTPException(status_code=403, detail="Загрузка изображений для шаблонов доступна только Администратору")
+
+    orig_name = os.path.basename(file.filename or "image.jpg")
+    ext = os.path.splitext(orig_name)[1].lower()
+    if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+        raise HTTPException(status_code=400, detail="Поддерживаются только изображения JPG, PNG или WEBP")
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Пустой файл изображения")
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Размер изображения не должен превышать 5 МБ (лимит WhatsApp)")
+
+    fname = f"wa_header_{int(time.time())}_{uuid.uuid4().hex[:8]}{ext}"
+    save_path = os.path.join(UPLOADS_DIR, fname)
+    with open(save_path, "wb") as f:
+        f.write(content)
+
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    rel_url = f"/static/uploads/{fname}"
+    full_url = f"{proto}://{host}{rel_url}" if host else rel_url
+    return {"success": True, "url": full_url, "path": rel_url, "filename": fname}
+
 @app.post("/api/marketing/whatsapp/send")
 def send_whatsapp_single(
     req: WhatsAppSendRequest,
@@ -1663,6 +1699,7 @@ def send_whatsapp_single(
         template_language=req.template_language or "ru",
         template_params=eff_params,
         message_type=req.message_type,
+        header_image_url=req.header_image_url,
     )
 
 @app.post("/api/marketing/whatsapp/broadcast")
@@ -1735,6 +1772,7 @@ def send_whatsapp_broadcast(
             template_language=req.template_language or "ru",
             template_params=personalized_params,
             message_type=eff_type,
+            header_image_url=req.header_image_url,
         )
         results.append({
             "client_id": c.get("id"),
@@ -1799,6 +1837,7 @@ async def reply_whatsapp_chat_endpoint(
         req.template_name,
         req.template_language or "ru",
         req.template_params,
+        req.header_image_url,
     )
     try:
         await manager.broadcast({
