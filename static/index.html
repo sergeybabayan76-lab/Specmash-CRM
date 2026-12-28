@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.8.2">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.8.3">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.8.2</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.8.3</span>
         </p>
       </div>
 
@@ -1421,6 +1421,8 @@
                   <label class="block font-bold text-slate-700 uppercase text-[10px] mb-1">Аудитория получателей *</label>
                   <select id="wa-recipient-type" onchange="handleWaAudienceChange()" class="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:border-emerald-500 font-medium bg-white">
                     <option value="all">Все клиенты из базы (по номерам телефонов)</option>
+                    <option value="not_sent_template">🆕 Только те, кому ещё не отправлялся этот шаблон</option>
+                    <option value="failed_template">🔁 Только не получившие (ошибка 131048 / failed)</option>
                     <option value="active_deals">Клиенты с активными заказ-нарядами в работе</option>
                     <option value="completed_deals">Клиенты с завершенными / закрытыми нарядами</option>
                   </select>
@@ -1511,7 +1513,47 @@
                   </div>
                 </div>
 
-                <div class="pt-2">
+                <!-- Batch Size & Anti-Spam Delay Controls -->
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label for="wa-batch-limit" class="block font-bold text-slate-700 uppercase text-[10px] mb-1">Максимум сообщений за раз (размер партии)</label>
+                      <input type="number" id="wa-batch-limit" min="0" step="10" value="100" oninput="handleWaAudienceChange()" placeholder="100, 150, 200 или 0 — без лимита" class="w-full border border-slate-300 bg-white rounded-lg p-2 outline-none focus:border-emerald-500 font-mono text-xs">
+                      <div class="flex flex-wrap items-center gap-1 mt-1 text-[10px]">
+                        <button type="button" onclick="setWaBatchLimitPreset(100)" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-emerald-50 hover:border-emerald-300 font-mono text-slate-700">100</button>
+                        <button type="button" onclick="setWaBatchLimitPreset(150)" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-emerald-50 hover:border-emerald-300 font-mono text-slate-700">150</button>
+                        <button type="button" onclick="setWaBatchLimitPreset(200)" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-emerald-50 hover:border-emerald-300 font-mono text-slate-700">200</button>
+                        <button type="button" onclick="setWaBatchLimitPreset(0)" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-slate-100 text-slate-600">0 (без лимита)</button>
+                      </div>
+                    </div>
+                    <div>
+                      <label for="wa-delay-seconds" class="block font-bold text-slate-700 uppercase text-[10px] mb-1">Пауза между сообщениями (сек)</label>
+                      <input type="number" id="wa-delay-seconds" min="0" max="60" step="0.5" value="3" oninput="handleWaAudienceChange()" class="w-full border border-slate-300 bg-white rounded-lg p-2 outline-none focus:border-emerald-500 font-mono text-xs">
+                      <p class="text-[10px] text-slate-500 mt-1 leading-snug">По умолчанию 3 сек — защищает от ошибки <code>131048</code> (Spam Rate limit).</p>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Live Batch Counter & Send Button -->
+                <div class="pt-1 space-y-2">
+                  <div id="wa-batch-summary-bar" class="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-900 flex flex-wrap items-center justify-between gap-1.5">
+                    <span>Определено получателей: <strong>0</strong> | В текущей партии отправится: <strong>0</strong></span>
+                  </div>
+
+                  <!-- Active Background Paced Broadcast Progress -->
+                  <div id="wa-broadcast-progress-box" class="hidden p-3 rounded-xl bg-blue-50 border border-blue-200 space-y-2 text-[11px]">
+                    <div class="flex items-center justify-between gap-2">
+                      <span id="wa-broadcast-progress-title" class="font-bold text-blue-900">Идёт рассылка партии...</span>
+                      <button type="button" id="btn-wa-cancel-broadcast" onclick="cancelWhatsAppBroadcast()" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold">
+                        Остановить
+                      </button>
+                    </div>
+                    <div class="w-full h-2 bg-blue-100 rounded-full overflow-hidden">
+                      <div id="wa-broadcast-progress-bar" class="h-full bg-emerald-600 transition-all duration-300" style="width: 0%"></div>
+                    </div>
+                    <div id="wa-broadcast-progress-meta" class="text-[10px] text-blue-800 font-mono">0 / 0</div>
+                  </div>
+
                   <button type="button" id="btn-wa-send-broadcast" onclick="sendWhatsAppBroadcast()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-4 rounded-xl text-xs shadow-md transition-all flex items-center justify-center gap-2">
                     <i data-lucide="send" class="w-4 h-4"></i>
                     <span>Запустить рассылку в WhatsApp</span>
@@ -3987,9 +4029,9 @@
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.8.2"></script>
+  <script src="/static/app/core/router.js?v=1.2.8.3"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
-  <script src="/static/app/pages/index.js?v=1.2.8.2"></script>
-  <script src="/static/app.js?v=1.2.8.2"></script>
+  <script src="/static/app/pages/index.js?v=1.2.8.3"></script>
+  <script src="/static/app.js?v=1.2.8.3"></script>
 </body>
 </html>

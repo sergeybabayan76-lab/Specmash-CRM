@@ -4862,8 +4862,136 @@ def get_whatsapp_logs() -> List[Dict[str, Any]]:
 def save_whatsapp_log(entry: Dict[str, Any]) -> None:
     logs = get_whatsapp_logs()
     logs.insert(0, entry)
-    logs = logs[:250]
+    logs = logs[:1500]
     save_setting("whatsapp_logs_json", json.dumps(logs, ensure_ascii=False))
+
+def get_whatsapp_template_status_map(template_name: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """
+    Build per-phone delivery status summary from WhatsApp logs for a specific template
+    (or all messages if template_name is empty).
+    Logs are ordered newest-first, so the first seen entry for a phone is its latest status.
+    """
+    logs = get_whatsapp_logs()
+    tpl_key = str(template_name or "").strip().lower()
+    per_phone: Dict[str, Dict[str, Any]] = {}
+    for entry in logs:
+        if not isinstance(entry, dict):
+            continue
+        entry_tpl = str(entry.get("template") or "").strip().lower()
+        if tpl_key and entry_tpl != tpl_key:
+            continue
+        clean = normalize_whatsapp_phone(entry.get("clean_phone") or entry.get("phone") or "")
+        if not clean:
+            continue
+        st = str(entry.get("status") or "").strip().lower()
+        info = per_phone.get(clean)
+        if info is None:
+            info = {
+                "latest_status": st,
+                "ever_delivered": False,
+                "ever_accepted_or_better": False,
+                "last_error_code": entry.get("error_code"),
+                "last_detail": str(entry.get("detail") or ""),
+                "raw_phone": str(entry.get("phone") or clean),
+            }
+            per_phone[clean] = info
+        if st in ("sent", "delivered", "read"):
+            info["ever_delivered"] = True
+            info["ever_accepted_or_better"] = True
+        elif st == "accepted":
+            info["ever_accepted_or_better"] = True
+    return per_phone
+
+def select_whatsapp_broadcast_targets(
+    recipient_type: str = "all",
+    equipment_interest_filter: Optional[str] = "all",
+    client_ids: Optional[List[int]] = None,
+    template_name: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Select and deduplicate broadcast recipients with support for failed/not-sent template filters."""
+    clients = list_clients()
+    rec_type = str(recipient_type or "all").strip().lower()
+    interest_filter = str(equipment_interest_filter or "all").strip().lower()
+    filter_key = None
+    if interest_filter not in ("", "all"):
+        norm_filter = normalize_client_interested_equipment_types(interest_filter)
+        if norm_filter:
+            filter_key = norm_filter[0]
+
+    targets: List[Dict[str, Any]] = []
+    if rec_type == "failed_template":
+        status_map = get_whatsapp_template_status_map(template_name)
+        client_lookup = _build_client_phone_lookup()
+        for clean_phone, info in status_map.items():
+            # Only retry numbers whose latest attempt failed and that have NOT been sent/delivered/read for this template
+            if info.get("latest_status") == "failed" and not info.get("ever_delivered"):
+                matched_client = _match_client_by_phone(clean_phone, client_lookup)
+                if matched_client:
+                    if filter_key and filter_key not in (matched_client.get("interested_equipment_types") or []):
+                        continue
+                    targets.append(matched_client)
+                elif not filter_key:
+                    targets.append({
+                        "id": None,
+                        "name": "Клиент",
+                        "company": "",
+                        "phone": info.get("raw_phone") or clean_phone,
+                    })
+    elif rec_type == "not_sent_template":
+        status_map = get_whatsapp_template_status_map(template_name)
+        excluded_phones = set()
+        for clean_phone, info in status_map.items():
+            latest = info.get("latest_status") or ""
+            # Exclude anyone already sent/delivered/read (or currently accepted waiting for webhook) for this template
+            if info.get("ever_delivered") or latest in ("accepted", "sent", "delivered", "read"):
+                excluded_phones.add(clean_phone)
+        for c in clients:
+            raw_p = c.get("phone")
+            clean_p = normalize_whatsapp_phone(raw_p)
+            if not clean_p:
+                continue
+            if clean_p in excluded_phones:
+                continue
+            if filter_key and filter_key not in (c.get("interested_equipment_types") or []):
+                continue
+            targets.append(c)
+    else:
+        if rec_type == "all":
+            targets = [c for c in clients if c.get("phone")]
+        elif rec_type == "active_deals":
+            deals = list_deals()
+            active_client_ids = {d.get("client_id") for d in deals if d.get("stage") not in ("completed", "ready")}
+            targets = [c for c in clients if c.get("id") in active_client_ids and c.get("phone")]
+        elif rec_type == "completed_deals":
+            deals = list_deals()
+            completed_client_ids = {d.get("client_id") for d in deals if d.get("stage") in ("completed", "ready")}
+            targets = [c for c in clients if c.get("id") in completed_client_ids and c.get("phone")]
+        elif rec_type == "manual" and client_ids:
+            selected_ids = set(client_ids)
+            targets = [c for c in clients if c.get("id") in selected_ids and c.get("phone")]
+        elif rec_type in ("interest_agriculture", "interest_construction"):
+            interest_key = "agriculture" if rec_type == "interest_agriculture" else "construction"
+            targets = [
+                c for c in clients
+                if c.get("phone") and interest_key in (c.get("interested_equipment_types") or [])
+            ]
+
+        if filter_key:
+            targets = [
+                c for c in targets
+                if filter_key in (c.get("interested_equipment_types") or [])
+            ]
+
+    # Deduplicate by normalized digits so the same WhatsApp number is never messaged twice in one run
+    deduped: List[Dict[str, Any]] = []
+    seen_phones = set()
+    for c in targets:
+        clean_p = normalize_whatsapp_phone(c.get("phone") or "")
+        if not clean_p or clean_p in seen_phones:
+            continue
+        seen_phones.add(clean_p)
+        deduped.append(c)
+    return deduped
 
 def get_whatsapp_chats_store() -> Dict[str, Any]:
     """Load persisted WhatsApp chat threads keyed by normalized phone digits."""

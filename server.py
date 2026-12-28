@@ -10,6 +10,7 @@ import json
 import time
 import uuid
 import base64
+import threading
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 
@@ -392,6 +393,9 @@ class WhatsAppBroadcastRequest(BaseModel):
     template_language: Optional[str] = "ru"
     template_params: Optional[List[str]] = None
     header_image_url: Optional[str] = None
+    batch_limit: Optional[int] = 0
+    delay_seconds: Optional[float] = 0.0
+    async_mode: Optional[bool] = False
 
 class WhatsAppChatReplyRequest(BaseModel):
     message: Optional[str] = ""
@@ -1702,6 +1706,125 @@ def send_whatsapp_single(
         header_image_url=req.header_image_url,
     )
 
+_wa_broadcast_lock = threading.Lock()
+_wa_broadcast_cancel_event = threading.Event()
+_wa_broadcast_job: Dict[str, Any] = {
+    "status": "idle",
+    "job_id": "",
+    "recipient_type": "",
+    "message_type": "",
+    "template_name": "",
+    "total_matched": 0,
+    "batch_size": 0,
+    "processed": 0,
+    "accepted_count": 0,
+    "failed_count": 0,
+    "delay_seconds": 3.0,
+    "current_phone": "",
+    "started_at": "",
+    "finished_at": "",
+}
+
+def _run_wa_broadcast_batch(
+    targets: List[Dict[str, Any]],
+    req: WhatsAppBroadcastRequest,
+    eff_type: str,
+    delay_seconds: float,
+    cancel_event: Optional[threading.Event] = None,
+    job_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    results: List[Dict[str, Any]] = []
+    total_batch = len(targets)
+    for idx, c in enumerate(targets):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        phone = c.get("phone")
+        client_name = c.get("name") or "Уважаемый клиент"
+        company = c.get("company") or ""
+        if job_id:
+            with _wa_broadcast_lock:
+                if _wa_broadcast_job.get("job_id") == job_id:
+                    _wa_broadcast_job["current_phone"] = str(phone or "")
+
+        personalized_msg = _personalize_wa_text(req.message or "", client_name, company)
+        personalized_params = None
+        if isinstance(req.template_params, list):
+            personalized_params = [
+                _personalize_wa_text(p, client_name, company)
+                for p in req.template_params
+                if str(p or "").strip()
+            ]
+        res = database.send_whatsapp_message(
+            to_phone=phone,
+            message_text=personalized_msg,
+            template_name=req.template_name,
+            template_language=req.template_language or "ru",
+            template_params=personalized_params,
+            message_type=eff_type,
+            header_image_url=req.header_image_url,
+        )
+        st = res.get("status") or ("accepted" if res.get("success") else "failed")
+        is_ok = st in ("accepted", "sent", "delivered", "read", "simulated")
+        results.append({
+            "client_id": c.get("id"),
+            "client_name": client_name,
+            "company": company,
+            "phone": phone,
+            "clean_phone": res.get("log", {}).get("clean_phone") or database.normalize_whatsapp_phone(phone),
+            "status": st,
+            "wamid": res.get("wamid") or "",
+            "detail": res.get("log", {}).get("detail") or res.get("error", "")
+        })
+        if job_id:
+            with _wa_broadcast_lock:
+                if _wa_broadcast_job.get("job_id") == job_id:
+                    _wa_broadcast_job["processed"] = idx + 1
+                    if is_ok:
+                        _wa_broadcast_job["accepted_count"] = int(_wa_broadcast_job.get("accepted_count") or 0) + 1
+                    else:
+                        _wa_broadcast_job["failed_count"] = int(_wa_broadcast_job.get("failed_count") or 0) + 1
+
+        # Anti-spam delay between consecutive messages (not after the last message)
+        if delay_seconds > 0 and idx < total_batch - 1:
+            if cancel_event is not None:
+                if cancel_event.wait(delay_seconds):
+                    break
+            else:
+                time.sleep(delay_seconds)
+
+    if job_id:
+        with _wa_broadcast_lock:
+            if _wa_broadcast_job.get("job_id") == job_id:
+                _wa_broadcast_job["status"] = "cancelled" if (cancel_event and cancel_event.is_set()) else "completed"
+                _wa_broadcast_job["current_phone"] = ""
+                _wa_broadcast_job["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return results
+
+@app.get("/api/marketing/whatsapp/broadcast/status")
+def get_whatsapp_broadcast_status(
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+    role: Optional[str] = None,
+):
+    effective_role = check_effective_role(x_user_role, role)
+    if effective_role and effective_role != "admin":
+        raise HTTPException(status_code=403, detail="Статус рассылки доступен только Администратору")
+    with _wa_broadcast_lock:
+        return dict(_wa_broadcast_job)
+
+@app.post("/api/marketing/whatsapp/broadcast/cancel")
+def cancel_whatsapp_broadcast(
+    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
+    role: Optional[str] = None,
+):
+    effective_role = check_effective_role(x_user_role, role)
+    if effective_role and effective_role != "admin":
+        raise HTTPException(status_code=403, detail="Остановка рассылки доступна только Администратору")
+    _wa_broadcast_cancel_event.set()
+    with _wa_broadcast_lock:
+        if _wa_broadcast_job.get("status") == "running":
+            _wa_broadcast_job["status"] = "cancelling"
+        return {"success": True, "job": dict(_wa_broadcast_job)}
+
 @app.post("/api/marketing/whatsapp/broadcast")
 def send_whatsapp_broadcast(
     req: WhatsAppBroadcastRequest,
@@ -1720,77 +1843,91 @@ def send_whatsapp_broadcast(
     if eff_type == "text" and not (req.message or "").strip():
         raise HTTPException(status_code=400, detail="Введите текст сообщения для рассылки")
 
-    clients = database.list_clients()
-    targets = []
-    if req.recipient_type == "all":
-        targets = [c for c in clients if c.get("phone")]
-    elif req.recipient_type == "active_deals":
-        deals = database.list_deals()
-        active_client_ids = {d.get("client_id") for d in deals if d.get("stage") not in ("completed", "ready")}
-        targets = [c for c in clients if c.get("id") in active_client_ids and c.get("phone")]
-    elif req.recipient_type == "completed_deals":
-        deals = database.list_deals()
-        completed_client_ids = {d.get("client_id") for d in deals if d.get("stage") in ("completed", "ready")}
-        targets = [c for c in clients if c.get("id") in completed_client_ids and c.get("phone")]
-    elif req.recipient_type == "manual" and req.client_ids:
-        selected_ids = set(req.client_ids)
-        targets = [c for c in clients if c.get("id") in selected_ids and c.get("phone")]
-    elif req.recipient_type in ("interest_agriculture", "interest_construction"):
-        interest_key = "agriculture" if req.recipient_type == "interest_agriculture" else "construction"
-        targets = [
-            c for c in clients
-            if c.get("phone") and interest_key in (c.get("interested_equipment_types") or [])
-        ]
+    with _wa_broadcast_lock:
+        if _wa_broadcast_job.get("status") == "running":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Рассылка уже выполняется ({_wa_broadcast_job.get('processed', 0)} из {_wa_broadcast_job.get('batch_size', 0)}). Дождитесь завершения или нажмите «Остановить»."
+            )
 
-    interest_filter = str(req.equipment_interest_filter or "all").strip().lower()
-    if interest_filter not in ("", "all"):
-        norm_filter = database.normalize_client_interested_equipment_types(interest_filter)
-        if norm_filter:
-            filter_key = norm_filter[0]
-            targets = [
-                c for c in targets
-                if filter_key in (c.get("interested_equipment_types") or [])
-            ]
+    all_matched = database.select_whatsapp_broadcast_targets(
+        recipient_type=req.recipient_type,
+        equipment_interest_filter=req.equipment_interest_filter,
+        client_ids=req.client_ids,
+        template_name=req.template_name if eff_type == "template" else None,
+    )
+    total_matched = len(all_matched)
 
-    results = []
-    for c in targets:
-        phone = c.get("phone")
-        client_name = c.get("name") or "Уважаемый клиент"
-        company = c.get("company") or ""
-        personalized_msg = _personalize_wa_text(req.message or "", client_name, company)
-        personalized_params = None
-        if isinstance(req.template_params, list):
-            personalized_params = [
-                _personalize_wa_text(p, client_name, company)
-                for p in req.template_params
-                if str(p or "").strip()
-            ]
-        res = database.send_whatsapp_message(
-            to_phone=phone,
-            message_text=personalized_msg,
-            template_name=req.template_name,
-            template_language=req.template_language or "ru",
-            template_params=personalized_params,
-            message_type=eff_type,
-            header_image_url=req.header_image_url,
+    try:
+        batch_limit = int(req.batch_limit or 0)
+    except Exception:
+        batch_limit = 0
+    if batch_limit < 0:
+        batch_limit = 0
+
+    try:
+        delay_seconds = float(req.delay_seconds if req.delay_seconds is not None else 0.0)
+    except Exception:
+        delay_seconds = 0.0
+    delay_seconds = max(0.0, min(60.0, delay_seconds))
+
+    targets = all_matched[:batch_limit] if batch_limit > 0 else all_matched
+    batch_size = len(targets)
+
+    # For paced multi-message batches from UI, run sequentially in a background thread so reverse proxy never hits 504 timeout
+    if bool(req.async_mode) and batch_size > 1 and delay_seconds > 0:
+        job_id = uuid.uuid4().hex[:12]
+        _wa_broadcast_cancel_event.clear()
+        with _wa_broadcast_lock:
+            _wa_broadcast_job.update({
+                "status": "running",
+                "job_id": job_id,
+                "recipient_type": req.recipient_type,
+                "message_type": eff_type,
+                "template_name": req.template_name if eff_type == "template" else "",
+                "total_matched": total_matched,
+                "batch_size": batch_size,
+                "processed": 0,
+                "accepted_count": 0,
+                "failed_count": 0,
+                "delay_seconds": delay_seconds,
+                "current_phone": "",
+                "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "finished_at": "",
+            })
+            job_snapshot = dict(_wa_broadcast_job)
+        t = threading.Thread(
+            target=_run_wa_broadcast_batch,
+            args=(targets, req, eff_type, delay_seconds, _wa_broadcast_cancel_event, job_id),
+            daemon=True,
         )
-        results.append({
-            "client_id": c.get("id"),
-            "client_name": client_name,
-            "company": company,
-            "phone": phone,
-            "clean_phone": res.get("log", {}).get("clean_phone") or database.normalize_whatsapp_phone(phone),
-            "status": res.get("status") or ("accepted" if res.get("success") else "failed"),
-            "wamid": res.get("wamid") or "",
-            "detail": res.get("log", {}).get("detail") or res.get("error", "")
-        })
+        t.start()
+        return {
+            "success": True,
+            "background": True,
+            "job": job_snapshot,
+            "message_type": eff_type,
+            "template_name": req.template_name if eff_type == "template" else None,
+            "total_matched": total_matched,
+            "total_targets": batch_size,
+            "batch_limit": batch_limit,
+            "delay_seconds": delay_seconds,
+            "accepted_count": 0,
+            "sent_count": 0,
+            "results": [],
+        }
 
+    results = _run_wa_broadcast_batch(targets, req, eff_type, delay_seconds, None, None)
     accepted_count = len([r for r in results if r["status"] in ("accepted", "sent", "delivered", "read", "simulated")])
     return {
         "success": True,
+        "background": False,
         "message_type": eff_type,
         "template_name": req.template_name if eff_type == "template" else None,
-        "total_targets": len(targets),
+        "total_matched": total_matched,
+        "total_targets": batch_size,
+        "batch_limit": batch_limit,
+        "delay_seconds": delay_seconds,
         "accepted_count": accepted_count,
         "sent_count": accepted_count,
         "results": results

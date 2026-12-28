@@ -9593,6 +9593,7 @@ async function loadWhatsAppConfig() {
     handleWaAudienceChange();
     const presetSel = document.getElementById('wa-template-preset');
     applyWaTemplate(presetSel ? presetSel.value : 'template:parts', true);
+    if (typeof checkWhatsAppBroadcastStatus === 'function') checkWhatsAppBroadcastStatus();
   } catch (err) {
     console.error('Error loading WhatsApp config:', err);
   }
@@ -10002,6 +10003,7 @@ function updateWaLivePreview() {
       }, null, 2);
     }
   }
+  handleWaAudienceChange();
 }
 
 async function sendWhatsAppTestMessage() {
@@ -10067,40 +10069,140 @@ async function sendWhatsAppTestMessage() {
   }
 }
 
+function setWaBatchLimitPreset(val) {
+  const el = document.getElementById('wa-batch-limit');
+  if (el) {
+    el.value = String(val);
+    handleWaAudienceChange();
+  }
+}
+
+function getWaTemplateStatusMapJS(templateName) {
+  const logs = Array.isArray(state.whatsappLogs) ? state.whatsappLogs : [];
+  const tplKey = String(templateName || '').trim().toLowerCase();
+  const perPhone = {};
+  for (const entry of logs) {
+    if (!entry || typeof entry !== 'object') continue;
+    const entryTpl = String(entry.template || '').trim().toLowerCase();
+    if (tplKey && entryTpl !== tplKey) continue;
+    const clean = cleanWaPhoneDigits(entry.clean_phone || entry.phone || '');
+    if (!clean) continue;
+    const st = String(entry.status || '').trim().toLowerCase();
+    if (!perPhone[clean]) {
+      perPhone[clean] = {
+        latest_status: st,
+        ever_delivered: false,
+        raw_phone: String(entry.phone || clean)
+      };
+    }
+    if (st === 'sent' || st === 'delivered' || st === 'read') {
+      perPhone[clean].ever_delivered = true;
+    }
+  }
+  return perPhone;
+}
+
 function getFilteredWhatsAppRecipients(recType = null, interestFilter = null) {
   const effectiveRecType = recType || document.getElementById('wa-recipient-type')?.value || 'all';
   const effectiveInterest = interestFilter || document.getElementById('wa-equipment-interest-filter')?.value || 'all';
-  const clientsWithPhone = (state.clients || []).filter(c => String(c.phone || '').trim().length > 0);
+  const clientsWithPhone = (state.clients || []).filter(c => cleanWaPhoneDigits(c.phone || '').length > 0);
   const deals = Array.isArray(state.deals) ? state.deals : [];
+  const composer = getWhatsAppComposerPayload();
+  const activeTemplateName = composer.message_type === 'template' ? (composer.template_name || '') : '';
 
-  let targets = clientsWithPhone;
-  if (effectiveRecType === 'active_deals') {
-    const activeIds = new Set(
-      deals.filter(d => d.stage !== 'completed' && d.stage !== 'ready').map(d => Number(d.client_id))
-    );
-    targets = clientsWithPhone.filter(c => activeIds.has(Number(c.id)));
-  } else if (effectiveRecType === 'completed_deals') {
-    const completedIds = new Set(
-      deals.filter(d => d.stage === 'completed' || d.stage === 'ready').map(d => Number(d.client_id))
-    );
-    targets = clientsWithPhone.filter(c => completedIds.has(Number(c.id)));
+  let targets = [];
+  if (effectiveRecType === 'failed_template') {
+    const statusMap = getWaTemplateStatusMapJS(activeTemplateName);
+    const clientByPhone = {};
+    clientsWithPhone.forEach(c => {
+      const p = cleanWaPhoneDigits(c.phone);
+      if (p) {
+        if (!clientByPhone[p]) clientByPhone[p] = c;
+        if (p.length >= 8 && !clientByPhone[p.slice(-8)]) clientByPhone[p.slice(-8)] = c;
+      }
+    });
+    Object.keys(statusMap).forEach(cleanPhone => {
+      const info = statusMap[cleanPhone];
+      if (info.latest_status === 'failed' && !info.ever_delivered) {
+        const matched = clientByPhone[cleanPhone] || (cleanPhone.length >= 8 ? clientByPhone[cleanPhone.slice(-8)] : null);
+        if (matched) {
+          if (effectiveInterest === 'agriculture' || effectiveInterest === 'construction') {
+            if (!normalizeClientInterestedEquipmentTypesJS(matched.interested_equipment_types).includes(effectiveInterest)) return;
+          }
+          targets.push(matched);
+        } else if (effectiveInterest === 'all') {
+          targets.push({ id: null, name: 'Клиент', company: '', phone: info.raw_phone || cleanPhone });
+        }
+      }
+    });
+  } else if (effectiveRecType === 'not_sent_template') {
+    const statusMap = getWaTemplateStatusMapJS(activeTemplateName);
+    const excluded = new Set();
+    Object.keys(statusMap).forEach(cleanPhone => {
+      const info = statusMap[cleanPhone];
+      if (info.ever_delivered || ['accepted', 'sent', 'delivered', 'read'].includes(info.latest_status)) {
+        excluded.add(cleanPhone);
+      }
+    });
+    targets = clientsWithPhone.filter(c => !excluded.has(cleanWaPhoneDigits(c.phone)));
+    if (effectiveInterest === 'agriculture' || effectiveInterest === 'construction') {
+      targets = targets.filter(c =>
+        normalizeClientInterestedEquipmentTypesJS(c.interested_equipment_types).includes(effectiveInterest)
+      );
+    }
+  } else {
+    targets = clientsWithPhone;
+    if (effectiveRecType === 'active_deals') {
+      const activeIds = new Set(
+        deals.filter(d => d.stage !== 'completed' && d.stage !== 'ready').map(d => Number(d.client_id))
+      );
+      targets = clientsWithPhone.filter(c => activeIds.has(Number(c.id)));
+    } else if (effectiveRecType === 'completed_deals') {
+      const completedIds = new Set(
+        deals.filter(d => d.stage === 'completed' || d.stage === 'ready').map(d => Number(d.client_id))
+      );
+      targets = clientsWithPhone.filter(c => completedIds.has(Number(c.id)));
+    }
+
+    if (effectiveInterest === 'agriculture' || effectiveInterest === 'construction') {
+      targets = targets.filter(c =>
+        normalizeClientInterestedEquipmentTypesJS(c.interested_equipment_types).includes(effectiveInterest)
+      );
+    }
   }
 
-  if (effectiveInterest === 'agriculture' || effectiveInterest === 'construction') {
-    targets = targets.filter(c =>
-      normalizeClientInterestedEquipmentTypesJS(c.interested_equipment_types).includes(effectiveInterest)
-    );
+  // Deduplicate by normalized phone digits
+  const seen = new Set();
+  const deduped = [];
+  for (const c of targets) {
+    const clean = cleanWaPhoneDigits(c.phone || '');
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    deduped.push(c);
   }
-  return targets;
+  return deduped;
+}
+
+function getWaBatchConfig() {
+  const rawLimit = Number(document.getElementById('wa-batch-limit')?.value ?? 100);
+  const batchLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 0;
+  const rawDelay = Number(document.getElementById('wa-delay-seconds')?.value ?? 3);
+  const delaySeconds = Number.isFinite(rawDelay) && rawDelay >= 0 ? Math.min(60, rawDelay) : 3;
+  return { batchLimit, delaySeconds };
 }
 
 function handleWaAudienceChange() {
   const hint = document.getElementById('wa-audience-count-hint');
   const previewEl = document.getElementById('wa-audience-preview-names');
-  if (!hint) return;
+  const batchBar = document.getElementById('wa-batch-summary-bar');
+  if (!hint && !batchBar) return;
   const recType = document.getElementById('wa-recipient-type')?.value || 'all';
   const interestFilter = document.getElementById('wa-equipment-interest-filter')?.value || 'all';
   const targets = getFilteredWhatsAppRecipients(recType, interestFilter);
+  const { batchLimit, delaySeconds } = getWaBatchConfig();
+  const batchCount = batchLimit > 0 ? Math.min(targets.length, batchLimit) : targets.length;
+  const composer = getWhatsAppComposerPayload();
+  const tplLabel = composer.message_type === 'template' && composer.template_name ? ` «${composer.template_name}»` : '';
 
   const filterNote = interestFilter === 'agriculture'
     ? ' (🌾 Сельхоз)'
@@ -10109,22 +10211,163 @@ function handleWaAudienceChange() {
   let baseLabel = 'Определено получателей';
   if (recType === 'active_deals') baseLabel = 'Получателей с активными нарядами';
   else if (recType === 'completed_deals') baseLabel = 'Получателей с закрытыми нарядами';
+  else if (recType === 'failed_template') baseLabel = `С ошибкой доставки${tplLabel}`;
+  else if (recType === 'not_sent_template') baseLabel = `Ещё не получали шаблон${tplLabel}`;
 
-  hint.className = targets.length > 0
-    ? 'text-[11px] text-emerald-700 font-medium mt-1.5'
-    : 'text-[11px] text-amber-700 font-medium mt-1.5';
-  hint.innerHTML = `${baseLabel}${filterNote}: <strong>${targets.length}</strong>`;
+  if (hint) {
+    hint.className = targets.length > 0
+      ? 'text-[11px] text-emerald-700 font-medium mt-1.5'
+      : 'text-[11px] text-amber-700 font-medium mt-1.5';
+    hint.innerHTML = `${baseLabel}${filterNote}: <strong>${targets.length}</strong>`;
+  }
+
+  if (batchBar) {
+    const estSec = batchCount > 1 ? Math.round((batchCount - 1) * delaySeconds) : 0;
+    const estLabel = estSec >= 60
+      ? `~${Math.ceil(estSec / 60)} мин`
+      : (estSec > 0 ? `~${estSec} сек` : 'сразу');
+    batchBar.className = batchCount > 0
+      ? 'px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-900 flex flex-wrap items-center justify-between gap-1.5'
+      : 'px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 flex flex-wrap items-center justify-between gap-1.5';
+    batchBar.innerHTML = `
+      <span>Определено получателей: <strong>${targets.length}</strong> | В текущей партии отправится: <strong>${batchCount}</strong></span>
+      <span class="font-mono text-[10px] opacity-80">Пауза: ${delaySeconds} сек (${estLabel})</span>
+    `;
+  }
 
   if (previewEl) {
     if (targets.length === 0) {
-      previewEl.textContent = interestFilter !== 'all'
-        ? 'Нет клиентов с указанным типом техники и номером телефона. Отметьте тип техники в карточке клиента.'
-        : 'Нет клиентов с заполненным номером телефона.';
+      if (recType === 'failed_template') {
+        previewEl.textContent = `В журнале нет номеров со статусом failed для шаблона${tplLabel}.`;
+      } else if (recType === 'not_sent_template') {
+        previewEl.textContent = `Все подходящие клиенты уже получили шаблон${tplLabel}.`;
+      } else {
+        previewEl.textContent = interestFilter !== 'all'
+          ? 'Нет клиентов с указанным типом техники и номером телефона. Отметьте тип техники в карточке клиента.'
+          : 'Нет клиентов с заполненным номером телефона.';
+      }
     } else {
-      const sample = targets.slice(0, 5).map(c => c.company ? `${c.name} (${c.company})` : c.name);
+      const sample = targets.slice(0, 5).map(c => c.company ? `${c.name} (${c.company})` : (c.name || c.phone));
       const more = targets.length > 5 ? ` и ещё ${targets.length - 5}` : '';
       previewEl.textContent = `Получатели: ${sample.join(', ')}${more}`;
     }
+  }
+}
+
+let _waBroadcastPollTimer = null;
+
+function stopWhatsAppBroadcastPolling() {
+  if (_waBroadcastPollTimer) {
+    clearInterval(_waBroadcastPollTimer);
+    _waBroadcastPollTimer = null;
+  }
+}
+
+function updateWhatsAppBroadcastProgressUI(job) {
+  const box = document.getElementById('wa-broadcast-progress-box');
+  const titleEl = document.getElementById('wa-broadcast-progress-title');
+  const barEl = document.getElementById('wa-broadcast-progress-bar');
+  const metaEl = document.getElementById('wa-broadcast-progress-meta');
+  const sendBtn = document.getElementById('btn-wa-send-broadcast');
+  const cancelBtn = document.getElementById('btn-wa-cancel-broadcast');
+  if (!box || !job) return;
+
+  const st = String(job.status || 'idle');
+  const isActive = st === 'running' || st === 'cancelling';
+  const total = Number(job.batch_size || 0);
+  const done = Number(job.processed || 0);
+  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+
+  if (isActive) {
+    box.classList.remove('hidden');
+    if (titleEl) {
+      titleEl.textContent = st === 'cancelling'
+        ? 'Остановка рассылки...'
+        : `Идёт отправка партии${job.template_name ? ' («' + job.template_name + '»)' : ''}...`;
+    }
+    if (barEl) barEl.style.width = `${pct}%`;
+    if (metaEl) {
+      const curPhone = job.current_phone ? ` • текущий: ${job.current_phone}` : '';
+      metaEl.textContent = `Отправлено: ${done} / ${total} (${pct}%) • Принято Meta: ${job.accepted_count || 0} • Ошибок: ${job.failed_count || 0} • пауза ${job.delay_seconds || 0}с${curPhone}`;
+    }
+    if (sendBtn) {
+      sendBtn.disabled = true;
+      sendBtn.innerHTML = `<span>Отправка партии: ${done} / ${total}...</span>`;
+    }
+    if (cancelBtn) cancelBtn.disabled = (st === 'cancelling');
+  } else {
+    if (st === 'completed' || st === 'cancelled') {
+      box.classList.remove('hidden');
+      if (titleEl) {
+        titleEl.textContent = st === 'cancelled'
+          ? `Рассылка остановлена (${done} из ${total})`
+          : `Партия завершена (${done} из ${total})`;
+      }
+      if (barEl) barEl.style.width = `${pct}%`;
+      if (metaEl) {
+        metaEl.textContent = `Принято Meta: ${job.accepted_count || 0} • Ошибок: ${job.failed_count || 0} • Завершено: ${job.finished_at || ''}`;
+      }
+      if (cancelBtn) cancelBtn.classList.add('hidden');
+    } else {
+      box.classList.add('hidden');
+    }
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.innerHTML = '<i data-lucide="send" class="w-4 h-4"></i><span>Запустить рассылку в WhatsApp</span>';
+      if (window.lucide) lucide.createIcons();
+    }
+  }
+}
+
+async function checkWhatsAppBroadcastStatus() {
+  if (state.currentUser?.role !== 'admin') return;
+  try {
+    const res = await fetch('/api/marketing/whatsapp/broadcast/status', {
+      headers: { 'X-User-Role': state.currentUser?.role || '' }
+    });
+    if (!res.ok) return;
+    const job = await res.json();
+    const st = String(job?.status || 'idle');
+    if (st === 'running' || st === 'cancelling') {
+      const cancelBtn = document.getElementById('btn-wa-cancel-broadcast');
+      if (cancelBtn) cancelBtn.classList.remove('hidden');
+      updateWhatsAppBroadcastProgressUI(job);
+      startWhatsAppBroadcastPolling();
+    } else if (_waBroadcastPollTimer) {
+      stopWhatsAppBroadcastPolling();
+      updateWhatsAppBroadcastProgressUI(job);
+      await loadWhatsAppLogs();
+      if (st === 'completed') {
+        showToast(`Партия завершена! Принято Meta: ${job.accepted_count || 0} из ${job.batch_size || 0}.`, 'info');
+      } else if (st === 'cancelled') {
+        showToast(`Рассылка остановлена: отправлено ${job.processed || 0} из ${job.batch_size || 0}.`, 'info');
+      }
+    }
+  } catch (e) {}
+}
+
+function startWhatsAppBroadcastPolling() {
+  if (_waBroadcastPollTimer) return;
+  _waBroadcastPollTimer = setInterval(async () => {
+    await checkWhatsAppBroadcastStatus();
+    if (state.currentTab === 'marketing') {
+      await loadWhatsAppLogs();
+    }
+  }, 2500);
+}
+
+async function cancelWhatsAppBroadcast() {
+  try {
+    const res = await fetch('/api/marketing/whatsapp/broadcast/cancel', {
+      method: 'POST',
+      headers: { 'X-User-Role': state.currentUser?.role || '' }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Не удалось остановить рассылку');
+    showToast('Запрос на остановку рассылки отправлен...', 'info');
+    if (data.job) updateWhatsAppBroadcastProgressUI(data.job);
+  } catch (err) {
+    showToast(err.message, 'error');
   }
 }
 
@@ -10141,16 +10384,17 @@ async function sendWhatsAppBroadcast() {
 
   const recType = document.getElementById('wa-recipient-type')?.value || 'all';
   const interestFilter = document.getElementById('wa-equipment-interest-filter')?.value || 'all';
+  const { batchLimit, delaySeconds } = getWaBatchConfig();
   const matchedRecipients = getFilteredWhatsAppRecipients(recType, interestFilter);
   if (Array.isArray(state.clients) && state.clients.length > 0 && matchedRecipients.length === 0) {
-    showToast('По выбранному фильтру получателей не найдено. Проверьте тип техники в карточках клиентов.', 'error');
+    showToast('По выбранному фильтру получателей не найдено. Проверьте фильтр аудитории или имя шаблона.', 'error');
     return;
   }
 
   const btn = document.getElementById('btn-wa-send-broadcast');
   if (btn) {
     btn.disabled = true;
-    btn.innerHTML = '<span>Отправка сообщений в WhatsApp...</span>';
+    btn.innerHTML = '<span>Запуск рассылки в WhatsApp...</span>';
   }
 
   try {
@@ -10168,11 +10412,23 @@ async function sendWhatsAppBroadcast() {
         template_name: composer.template_name,
         template_language: composer.template_language,
         template_params: composer.template_params,
-        header_image_url: composer.header_image_url
+        header_image_url: composer.header_image_url,
+        batch_limit: batchLimit,
+        delay_seconds: delaySeconds,
+        async_mode: true
       })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || data.message || 'Ошибка рассылки');
+
+    if (data.background && data.job) {
+      const cancelBtn = document.getElementById('btn-wa-cancel-broadcast');
+      if (cancelBtn) cancelBtn.classList.remove('hidden');
+      updateWhatsAppBroadcastProgressUI(data.job);
+      startWhatsAppBroadcastPolling();
+      showToast(`Запущена безопасная рассылка партии: ${data.total_targets} из ${data.total_matched} получателей (пауза ${data.delay_seconds} сек).`, 'info');
+      return;
+    }
 
     const acceptedCount = data.accepted_count ?? data.sent_count ?? 0;
     if (data.total_targets === 0) {
@@ -10186,8 +10442,13 @@ async function sendWhatsAppBroadcast() {
     await loadWhatsAppLogs();
   } catch (err) {
     showToast(err.message, 'error');
-  } finally {
     if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i data-lucide="send" class="w-4 h-4"></i><span>Запустить рассылку в WhatsApp</span>';
+      if (window.lucide) lucide.createIcons();
+    }
+  } finally {
+    if (!_waBroadcastPollTimer && btn) {
       btn.disabled = false;
       btn.innerHTML = '<i data-lucide="send" class="w-4 h-4"></i><span>Запустить рассылку в WhatsApp</span>';
       if (window.lucide) lucide.createIcons();
@@ -10228,6 +10489,8 @@ async function loadWhatsAppLogs() {
     });
     if (!res.ok) return;
     const logs = await res.json();
+    state.whatsappLogs = Array.isArray(logs) ? logs : [];
+    handleWaAudienceChange();
     if (!logs || logs.length === 0) {
       tbody.innerHTML = '<tr><td colspan="5" class="p-6 text-center text-slate-400 text-xs">История рассылок пока пуста</td></tr>';
       return;
