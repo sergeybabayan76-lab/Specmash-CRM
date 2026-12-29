@@ -3418,7 +3418,8 @@ function renderDealsList() {
                 ${isInvoicedOverdue ? '<span class="bg-orange-500 text-white font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 w-fit shadow-xs"><i data-lucide="alert-triangle" class="w-3 h-3"></i> Фактура выписана &gt; 30 дней после дедлайна</span>' : ''}
                 ${isOverdue ? '<span class="bg-rose-600 text-white font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 w-fit shadow-xs"><i data-lucide="clock" class="w-3 h-3"></i> Ожидает выдачи &gt; 30 дней</span>' : ''}
                 ${isLocked ? '<span class="bg-amber-100 text-amber-800 text-[10px] font-bold px-1.5 py-0.2 rounded flex items-center gap-1 border border-amber-300"><i data-lucide="lock" class="w-3 h-3"></i> Закрыто</span>' : ''}
-                ${deal.deal_type === 'sales' ? (Number(deal.discount || 0) > 0 ? `<span class="bg-rose-50 text-rose-700 border border-rose-200 text-[10px] px-1.5 py-0.2 rounded font-mono font-semibold">Скидка: ${formatMoney(deal.discount, dealCurr)}</span>` : '') : `<span class="bg-amber-50 text-amber-700 border border-amber-200 text-[10px] px-1.5 py-0.2 rounded font-mono font-semibold" title="Списано запчастей на сумму ${formatMoney(deal.parts_selling_total || 0)}">${Number(deal.parts_count || 0)} з/ч</span>`}
+                ${deal.deal_type === 'sales' ? '' : `<span class="bg-amber-50 text-amber-700 border border-amber-200 text-[10px] px-1.5 py-0.2 rounded font-mono font-semibold" title="Списано запчастей на сумму ${formatMoney(deal.parts_selling_total || 0)}">${Number(deal.parts_count || 0)} з/ч</span>`}
+                ${Number(deal.discount || 0) > 0 ? `<span class="bg-rose-50 text-rose-700 border border-rose-200 text-[10px] px-1.5 py-0.2 rounded font-mono font-semibold">Скидка: ${formatMoney(deal.discount, dealCurr)}</span>` : ''}
               </div>
             </div>
           </div>
@@ -5745,6 +5746,7 @@ function setDealModalType(type) {
   const salesFinanceRow = document.getElementById('deal-sales-finance-row');
   const stdFinanceGrid = document.getElementById('deal-standard-finance-grid');
   const amountLabel = document.getElementById('deal-amount-label');
+  const discountLabel = document.getElementById('deal-discount-label');
   const cur = normalizeDealCurrency(document.getElementById('deal-currency')?.value || 'AMD');
 
   if (laborCostGroup) laborCostGroup.classList.toggle('hidden', isSales);
@@ -5752,10 +5754,12 @@ function setDealModalType(type) {
   if (salesFinanceRow) salesFinanceRow.classList.toggle('hidden', !isSales);
 
   if (isSales) {
-    if (stdFinanceGrid) stdFinanceGrid.className = 'grid grid-cols-1 gap-4';
+    if (stdFinanceGrid) stdFinanceGrid.className = 'grid grid-cols-1 sm:grid-cols-2 gap-4';
+    if (discountLabel) discountLabel.textContent = `Скидка (${cur})`;
     if (amountLabel) amountLabel.textContent = `Итого сумма после скидки (${cur})`;
   } else {
-    if (stdFinanceGrid) stdFinanceGrid.className = 'grid grid-cols-1 md:grid-cols-3 gap-4';
+    if (stdFinanceGrid) stdFinanceGrid.className = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3';
+    if (discountLabel) discountLabel.textContent = 'Скидка (AMD)';
     if (amountLabel) amountLabel.textContent = 'Сумма клиенту (AMD)';
     if (costLabel) costLabel.textContent = 'Сумма продажи з/ч (AMD)';
     if (partsSellingInput) partsSellingInput.classList.remove('hidden');
@@ -6009,6 +6013,7 @@ async function openDealModal(dealId = null, defaultStage = 'new', defaultType = 
       if (currSelect) currSelect.value = normalizeDealCurrency(deal.currency || 'AMD');
       const discountInput = document.getElementById('deal-discount');
       if (discountInput) discountInput.value = Number(deal.discount || 0);
+      _prevDealDiscount = Number(deal.discount || 0);
       handleDealCurrencyChange(currSelect ? currSelect.value : 'AMD', false);
 
       if (deal.deal_type === 'sales') {
@@ -6034,7 +6039,7 @@ async function openDealModal(dealId = null, defaultStage = 'new', defaultType = 
         else lockedBanner.classList.add('hidden');
       }
 
-      const fieldsToLock = ['deal-title', 'deal-client', 'deal-equipment', 'deal-stage', 'deal-labor-cost', 'deal-amount', 'deal-cost', 'deal-priority', 'deal-responsible', 'deal-responsible-btn', 'deal-deadline', 'deal-description', 'deal-service-type', 'deal-closing-outcome', 'deal-bank-name', 'deal-created-at-input'];
+      const fieldsToLock = ['deal-title', 'deal-client', 'deal-equipment', 'deal-stage', 'deal-labor-cost', 'deal-discount', 'deal-currency', 'deal-amount', 'deal-cost', 'deal-priority', 'deal-responsible', 'deal-responsible-btn', 'deal-deadline', 'deal-description', 'deal-service-type', 'deal-closing-outcome', 'deal-bank-name', 'deal-created-at-input'];
       fieldsToLock.forEach(fId => {
         const el = document.getElementById(fId);
         if (el) el.disabled = isLocked;
@@ -6071,6 +6076,7 @@ async function openDealModal(dealId = null, defaultStage = 'new', defaultType = 
     if (currSelect) currSelect.value = 'AMD';
     const discountInput = document.getElementById('deal-discount');
     if (discountInput) discountInput.value = '0';
+    _prevDealDiscount = 0;
     const subtotalInput = document.getElementById('deal-sales-subtotal');
     if (subtotalInput) subtotalInput.value = '0';
     setDealModalType(targetType);
@@ -6259,7 +6265,7 @@ async function handleDealClientChange(clientId, selectedEqId = null, fallbackPla
   updateDealEquipmentViewBtn(eqSelect.value, fallbackPlate);
 }
 
-function renderDealAttachedParts(parts) {
+function renderDealAttachedParts(parts, shouldRecalcAmount = false) {
   const list = Array.isArray(parts) ? parts : [];
   state.currentDealAttachedParts = list;
   const totalSelling = list.reduce((sum, p) => sum + Number(p.selling_price || 0) * Number(p.quantity || 0), 0);
@@ -6271,6 +6277,9 @@ function renderDealAttachedParts(parts) {
   const totalBadge = document.getElementById('deal-parts-total-badge');
   if (totalBadge) {
     totalBadge.textContent = formatMoney(totalSelling);
+  }
+  if (shouldRecalcAmount) {
+    recalcStandardDealTotals(false);
   }
 
   const isLocked = Boolean(document.getElementById('deal-title')?.disabled);
@@ -6699,12 +6708,12 @@ async function submitAttachPart() {
     }
 
     if (Array.isArray(data.parts)) {
-      renderDealAttachedParts(data.parts);
+      renderDealAttachedParts(data.parts, true);
     } else {
       const dRes = await fetch(`/api/deals/${dealId}`);
       if (dRes.ok) {
         const dJson = await dRes.json();
-        renderDealAttachedParts(dJson.parts || []);
+        renderDealAttachedParts(dJson.parts || [], true);
       }
     }
 
@@ -6784,12 +6793,12 @@ async function changeAttachedPartQty(dealId, dealPartId, newQty) {
     }
 
     if (Array.isArray(data.parts)) {
-      renderDealAttachedParts(data.parts);
+      renderDealAttachedParts(data.parts, true);
     } else {
       const dRes = await fetch(`/api/deals/${dealId}`);
       if (dRes.ok) {
         const dJson = await dRes.json();
-        renderDealAttachedParts(dJson.parts || []);
+        renderDealAttachedParts(dJson.parts || [], true);
       }
     }
 
@@ -6864,12 +6873,12 @@ async function removeAttachedPart(dealId, dealPartId) {
     }
 
     if (Array.isArray(data.parts)) {
-      renderDealAttachedParts(data.parts);
+      renderDealAttachedParts(data.parts, true);
     } else {
       const dRes = await fetch(`/api/deals/${dealId}`);
       if (dRes.ok) {
         const dJson = await dRes.json();
-        renderDealAttachedParts(dJson.parts || []);
+        renderDealAttachedParts(dJson.parts || [], true);
       }
     }
 
@@ -6883,12 +6892,45 @@ async function removeAttachedPart(dealId, dealPartId) {
   }
 }
 
-function handleDealLaborCostInput() {
+let _prevDealDiscount = 0;
+
+function recalcStandardDealTotals(fromDiscountInput = false) {
+  const dealType = document.getElementById('deal-type')?.value || state.dealModalType || 'service';
+  if (dealType === 'sales') return;
+
   const laborVal = parseFloat(document.getElementById('deal-labor-cost')?.value) || 0;
   const partsVal = parseFloat(document.getElementById('deal-parts-selling-total')?.value) || 0;
+  const discountVal = Math.max(0, parsePartNumberInput(document.getElementById('deal-discount')?.value, 0));
   const amountEl = document.getElementById('deal-amount');
+  const amountLabel = document.getElementById('deal-amount-label');
+  if (amountLabel) {
+    amountLabel.textContent = discountVal > 0 ? 'Итого сумма после скидки (AMD)' : 'Сумма клиенту (AMD)';
+  }
   if (amountEl) {
-    amountEl.value = Math.round(laborVal + partsVal);
+    const baseSum = laborVal + partsVal;
+    if (baseSum > 0) {
+      amountEl.value = Math.max(0, Math.round((baseSum - discountVal) * 100) / 100);
+    } else if (fromDiscountInput) {
+      const currentAmount = parseFloat(amountEl.value) || 0;
+      const manualBase = currentAmount + _prevDealDiscount;
+      if (manualBase > 0 || discountVal === 0) {
+        amountEl.value = Math.max(0, Math.round((manualBase - discountVal) * 100) / 100);
+      }
+    }
+  }
+  _prevDealDiscount = discountVal;
+}
+
+function handleDealLaborCostInput() {
+  recalcStandardDealTotals(false);
+}
+
+function handleDealDiscountInput() {
+  const dealType = document.getElementById('deal-type')?.value || state.dealModalType || 'service';
+  if (dealType === 'sales') {
+    recalcSalesDealTotals();
+  } else {
+    recalcStandardDealTotals(true);
   }
 }
 
@@ -6962,7 +7004,7 @@ async function saveDeal(e) {
 
   const responsibleVal = getDealResponsibles() || document.getElementById('deal-responsible')?.value || 'Мастер-приемщик';
   const dealCurrency = dealType === 'sales' ? normalizeDealCurrency(document.getElementById('deal-currency')?.value || 'AMD') : 'AMD';
-  const dealDiscount = dealType === 'sales' ? Math.max(0, parsePartNumberInput(document.getElementById('deal-discount')?.value, 0)) : 0.0;
+  const dealDiscount = Math.max(0, parsePartNumberInput(document.getElementById('deal-discount')?.value, 0));
 
   const dealBankName = dealType === 'sales' ? (document.getElementById('deal-bank-name')?.value || '').trim() : '';
   const dealCreatedAt = dealType === 'sales' ? (document.getElementById('deal-created-at-input')?.value || null) : null;
@@ -7166,6 +7208,7 @@ async function printDealOrder(dealId = null, event = null) {
   const totalPartsQty = parts.reduce((acc, p) => acc + Number(p.quantity || 0), 0);
   const totalPartsSum = parts.reduce((acc, p) => acc + Number(p.selling_price || 0) * Number(p.quantity || 0), 0);
   const laborCostVal = Number(dealData.labor_cost || 0);
+  const dealDiscountVal = Number(dealData.discount || 0);
   const dealAmount = Number(dealData.amount || 0);
   const printDate = new Date().toLocaleString('ru-RU');
 
@@ -7459,9 +7502,10 @@ async function printDealOrder(dealId = null, event = null) {
         <span>Сумма продажи запчастей (${totalPartsQty} ед.):</span>
         <strong>${formatMoney(totalPartsSum)}</strong>
       </div>
+      ${dealDiscountVal > 0 ? `<div class="totals-row" style="color:#be123c;"><span>Скидка:</span><strong>−${formatMoney(dealDiscountVal)}</strong></div>` : ''}
       <div class="totals-row grand">
         <span>Итого по заказ-наряду:</span>
-        <span>${formatMoney(dealAmount > 0 ? dealAmount : (laborCostVal + totalPartsSum))}</span>
+        <span>${formatMoney(dealAmount > 0 ? dealAmount : Math.max(0, laborCostVal + totalPartsSum - dealDiscountVal))}</span>
       </div>
     </div>
 
@@ -11390,13 +11434,18 @@ function handleDealCurrencyChange(newCurrency, shouldRecalc = true) {
   const subLabel = document.getElementById('deal-sales-subtotal-label');
   if (subLabel) subLabel.textContent = `Сумма товаров (${cur})`;
 
-  const discLabel = document.getElementById('deal-discount-label');
-  if (discLabel) discLabel.textContent = `Скидка (${cur})`;
-
   const isSales = (document.getElementById('deal-type')?.value || state.dealModalType) === 'sales';
+  const discLabel = document.getElementById('deal-discount-label');
+  if (discLabel) discLabel.textContent = isSales ? `Скидка (${cur})` : 'Скидка (AMD)';
+
   const amountLabel = document.getElementById('deal-amount-label');
-  if (amountLabel && isSales) {
-    amountLabel.textContent = `Итого сумма после скидки (${cur})`;
+  if (amountLabel) {
+    if (isSales) {
+      amountLabel.textContent = `Итого сумма после скидки (${cur})`;
+    } else {
+      const curDisc = Math.max(0, parsePartNumberInput(document.getElementById('deal-discount')?.value, 0));
+      amountLabel.textContent = curDisc > 0 ? 'Итого сумма после скидки (AMD)' : 'Сумма клиенту (AMD)';
+    }
   }
 
   renderDealSalesItemsList();

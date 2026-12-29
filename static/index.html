@@ -11,7 +11,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.8.3">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.8.4">
   <script>
     tailwind.config = {
       theme: {
@@ -131,7 +131,7 @@
         <h1 id="sidebar-company-name" class="font-bold text-white text-base leading-tight truncate">СТО Спецмаш</h1>
         <p class="text-xs text-slate-400 truncate flex items-center gap-1.5">
           <span>Сервис спецтехники</span>
-          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.8.3</span>
+          <span id="sidebar-app-version" class="text-[9px] bg-blue-900/60 text-blue-300 border border-blue-700/50 px-1.5 py-0.2 rounded font-mono font-semibold">v1.2.8.4</span>
         </p>
       </div>
 
@@ -2710,8 +2710,8 @@
           </div>
         </div>
 
-        <!-- Sales Department Financial Row: Currency, Subtotal, Discount, Auto-Total (Requirements 1.3, 1.4, 1.5, 1.6) -->
-        <div id="deal-sales-finance-row" class="hidden p-3.5 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <!-- Sales Department Financial Row: Currency & Subtotal (Requirements 1.3, 1.4) -->
+        <div id="deal-sales-finance-row" class="hidden p-3.5 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Валюта сделки</label>
             <select id="deal-currency" onchange="handleDealCurrencyChange(this.value)" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-bold outline-none focus:border-indigo-500 bg-white font-mono">
@@ -2724,27 +2724,28 @@
             <label id="deal-sales-subtotal-label" class="block text-xs font-bold text-slate-700 uppercase mb-1">Сумма товаров (AMD)</label>
             <input type="number" id="deal-sales-subtotal" readonly value="0" class="w-full border border-slate-200 bg-slate-100 rounded-lg px-3 py-2 text-sm outline-none font-mono font-bold text-slate-700">
           </div>
-          <div>
-            <label id="deal-discount-label" class="block text-xs font-bold text-rose-700 uppercase mb-1">Скидка (AMD)</label>
-            <input type="number" id="deal-discount" step="any" min="0" value="0" placeholder="0" oninput="recalcSalesDealTotals()" class="w-full border border-rose-300 bg-white rounded-lg px-3 py-2 text-sm outline-none focus:border-rose-500 font-mono font-bold text-rose-700">
-          </div>
         </div>
 
-        <div id="deal-standard-finance-grid" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div id="deal-standard-finance-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div id="deal-labor-cost-group">
             <label id="deal-labor-cost-label" class="block text-xs font-bold text-slate-700 uppercase mb-1">Стоимость работы (AMD)</label>
             <input type="number" id="deal-labor-cost" step="any" min="0" placeholder="0" oninput="handleDealLaborCostInput()" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 font-mono" title="Стоимость выполненных работ по заказ-наряду">
-          </div>
-
-          <div id="deal-amount-group">
-            <label id="deal-amount-label" class="block text-xs font-bold text-slate-700 uppercase mb-1">Сумма клиенту (AMD)</label>
-            <input type="number" id="deal-amount" step="any" min="0" placeholder="0" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 font-mono font-bold">
           </div>
 
           <div id="deal-cost-group">
             <label id="deal-cost-label" class="block text-xs font-bold text-slate-700 uppercase mb-1">Сумма продажи з/ч (AMD)</label>
             <input type="number" id="deal-parts-selling-total" readonly value="0" class="w-full border border-slate-200 bg-slate-50 rounded-lg px-3 py-2 text-sm outline-none font-mono font-bold text-emerald-700" title="Сумма продажи списанных на этот заказ-наряд запчастей">
             <input type="number" id="deal-cost" step="any" min="0" placeholder="0" class="hidden w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 font-mono">
+          </div>
+
+          <div id="deal-discount-group">
+            <label id="deal-discount-label" class="block text-xs font-bold text-rose-700 uppercase mb-1">Скидка (AMD)</label>
+            <input type="number" id="deal-discount" step="any" min="0" value="0" placeholder="0" oninput="handleDealDiscountInput()" class="w-full border border-rose-300 bg-white rounded-lg px-3 py-2 text-sm outline-none focus:border-rose-500 font-mono font-bold text-rose-700">
+          </div>
+
+          <div id="deal-amount-group">
+            <label id="deal-amount-label" class="block text-xs font-bold text-slate-700 uppercase mb-1">Сумма клиенту (AMD)</label>
+            <input type="number" id="deal-amount" step="any" min="0" placeholder="0" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 font-mono font-bold">
           </div>
         </div>
 
@@ -4029,9 +4030,9 @@
 
   <!-- Scripts -->
   <script src="/static/app/core/state.js?v=1.0.0"></script>
-  <script src="/static/app/core/router.js?v=1.2.8.3"></script>
+  <script src="/static/app/core/router.js?v=1.2.8.4"></script>
   <script src="/static/app/core/api.js?v=1.0.0"></script>
-  <script src="/static/app/pages/index.js?v=1.2.8.3"></script>
-  <script src="/static/app.js?v=1.2.8.3"></script>
+  <script src="/static/app/pages/index.js?v=1.2.8.4"></script>
+  <script src="/static/app.js?v=1.2.8.4"></script>
 </body>
 </html>
